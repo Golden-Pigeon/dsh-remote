@@ -29,7 +29,7 @@ export {
   shellLiteral,
   shellPath,
 } from './bootstrap.ts'
-export { HELP, parseArgs, resolveScpBinary, UsageError } from './options.ts'
+export { HELP, parseArgs, remoteNodeTarget, resolveScpBinary, UsageError } from './options.ts'
 export type { Command, InstallerOptions, StartMode } from './options.ts'
 export { npmInvocation } from './npm.ts'
 export type { NpmInvocation } from './npm.ts'

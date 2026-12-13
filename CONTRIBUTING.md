@@ -2,9 +2,9 @@
 
 ## Requirements
 
-- [Node.js 22.19 or newer](https://nodejs.org/en/download)
+- [Node.js](https://nodejs.org/en/download) 22.19+ for DSH 0.2 or `^24.22.3 || >=26.13.1` for DSH 0.3
 - pnpm 11.21.0 (the version declared by the workspace)
-- [Official DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) for the supported compatibility target
+- [Official DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) `0.3.0-rc.1` for UI tests, with `0.2.2-rc.2` and `0.2.2-rc.5` in the compatibility matrix
 
 Other DSH GUI plugins, forks, modified clients, non-DSH GUIs, and other DSH versions are outside the
 tested support matrix.
@@ -24,8 +24,8 @@ pnpm -r test
 
 - `packages/local-plugin` is the installable DSH plugin. Its build produces the host/client bundles
   and the bundled remote-agent tarball.
-- `packages/terminal-controller` is bundled into the local plugin. Keep its patch compatible with the
-  main plugin patch.
+- `packages/terminal-controller` is a legacy package. The current plugin routes mirrored sessions
+  through DSH’s native terminal controller.
 - `packages/remote-agent` runs on the remote DSH host.
 - `packages/installer` is the remote bootstrap implementation.
 - `packages/protocol` is the shared wire contract. Change it only with matching client/agent tests.
@@ -50,7 +50,7 @@ For a release bundle:
 node scripts/release-plugin.mjs
 ```
 
-The resulting tarball includes the terminal-controller fork as a bundled dependency.
+The resulting tarball includes the remote agent.
 
 ## Issues before pull requests
 

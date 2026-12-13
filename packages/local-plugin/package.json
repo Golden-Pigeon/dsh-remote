@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-local-plugin",
-  "version": "0.8.23",
+  "version": "0.8.24",
   "description": "DSH remote-development local plugin: host registry, SSH tunnels, remote workspace/session discovery, an authenticated Connection RPC surface, agent tools, and a Settings page.",
   "keywords": [
     "dsh",
@@ -12,7 +12,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1"
   },
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -48,7 +48,7 @@
       ]
     },
     "compatibility": {
-      "dsh": ">=0.2.2-rc.2 <0.3.0-0"
+      "dsh": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1"
     }
   },
   "devDependencies": {
@@ -63,32 +63,31 @@
     "@deepseek-ai/dsh-user-approval": "0.2.2-rc.2",
     "@deepseek-ai/dsh-api-workspace-files": "0.2.2-rc.2",
     "@deepseek-ai/dsh-api-terminal-controller": "0.2.2-rc.2",
-    "dsh-remote-terminal-controller": "workspace:*",
     "@goldenpigeon/dsh-remote-agent": "workspace:*",
     "@deepseek-ai/dsh-api-session-controller": "0.2.2-rc.2",
     "@deepseek-ai/cordis": "4.1.0",
     "@deepseek-ai/dsh-client-ui-session": "0.2.2-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.5 <4.2.0",
-    "@deepseek-ai/dsh-client-connection": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.2 <0.3.0-0",
+    "@deepseek-ai/cordis": ">=4.0.5 <4.3.0",
+    "@deepseek-ai/dsh-client-connection": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-renderer": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
     "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0",
-    "react": ">=18.2.0 <19",
-    "react-dom": ">=18.2.0 <19",
-    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-session": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-workspace": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-workspace": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-user-approval": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-api-workspace-files": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-api-terminal-controller": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.2 <0.3.0-0"
+    "react": ">=18.2.0 <20",
+    "react-dom": ">=18.2.0 <20",
+    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-workspace": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-workspace": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-user-approval": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-workspace-files": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-terminal-controller": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.2 <0.3.0-0 || 0.3.0-rc.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {

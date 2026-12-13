@@ -6,9 +6,8 @@
 #   ./scripts/install-local.sh --profile web   # a DSH Web profile
 #
 # The script builds the workspace, packages the plugin (including the bundled
-# dsh-remote-agent tarball), and installs it with the DSH CLI. It is safe to run
-# while the desktop app is open; restart the app afterwards to load the new host
-# and client bundles.
+# dsh-remote-agent tarball), and installs it with the DSH CLI. Initialize the desktop
+# profile once and quit the app before installing into that profile.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +15,7 @@ PROFILE="desktop"
 if [ "${1:-}" = "--profile" ] && [ -n "${2:-}" ]; then PROFILE="$2"; fi
 
 if [ "$PROFILE" = "desktop" ] && pgrep -f "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness" >/dev/null 2>&1; then
-  printf 'install-local: DSH Desktop is running; installing now. Restart it after this finishes to load the new bundles.\n'
+  printf 'install-local: quit DSH Desktop before installing into its profile.\n' >&2
 fi
 
 DSH_BIN="${DSH_BIN:-}"
@@ -36,7 +35,7 @@ cd "$ROOT"
 pnpm install
 pnpm -r build
 
-printf 'install-local: packing the local plugin with the bundled terminal controller fork\n'
+printf 'install-local: packing the local plugin with the bundled remote agent\n'
 cd "$ROOT"
 TARBALL="$(node scripts/release-plugin.mjs)"
 if [ ! -f "$TARBALL" ]; then

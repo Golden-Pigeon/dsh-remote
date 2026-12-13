@@ -59,11 +59,10 @@ export async function apply(ctx: Context, config: LocalConfig = {}): Promise<voi
   const terminals = new RemoteTerminals(ctx, service, mirrors)
   ctx.effect(
     () => async () => {
-      await terminals.dispose()
       try {
-        await mirrors.dispose()
+        await terminals.dispose()
       } finally {
-        await service.dispose()
+        try { await mirrors.dispose() } finally { await service.dispose() }
       }
     },
     'dsh-remote-local: tunnel and mirror lifecycle',

@@ -32,6 +32,28 @@ export interface Fixtures {
   readonly sessions: FakeSession[]
 }
 
+// The persistent DSH reader checks turn and step boundaries on reopen.
+export function fakeTurn(seq: number, time: number, turn: number, text: string, reply: string): RemoteSessionEvent[] {
+  const source = { kind: 'model', provider: 'fake', model: 'fake-chat' }
+  return [
+    { seq, time, type: 'turn/start', data: { turn } },
+    {
+      seq: seq + 1, time: time + 1, type: 'user/message', surfaceOp: 'append',
+      data: { id: `msg-${seq + 1}`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] },
+    },
+    { seq: seq + 2, time: time + 2, type: 'step/start', data: { turn, step: 1 } },
+    {
+      seq: seq + 3, time: time + 3, type: 'assistant/message', surfaceOp: 'append',
+      data: {
+        turn, step: 1, stream: [],
+        message: { id: `msg-${seq + 3}`, role: 'assistant', source, content: [{ type: 'text', text: reply }] },
+      },
+    },
+    { seq: seq + 4, time: time + 4, type: 'step/end', data: { turn, step: 1 } },
+    { seq: seq + 5, time: time + 5, type: 'turn/end', data: { turn, reason: { kind: 'completed' } } },
+  ]
+}
+
 /** Build deterministic fixtures with two workspaces and three sessions. */
 export function createFixtures(hostId = 'fake-host'): Fixtures {
   const t0 = Date.parse('2026-01-01T00:00:00.000Z')
@@ -40,6 +62,7 @@ export function createFixtures(hostId = 'fake-host'): Fixtures {
     type,
     time: t0 + seq * 1_000,
     data: data as RemoteSessionEvent['data'],
+    ...type === 'user/message' ? { surfaceOp: 'append' as const } : {},
   })
   const sessions: FakeSession[] = [
     {
@@ -48,12 +71,7 @@ export function createFixtures(hostId = 'fake-host'): Fixtures {
       cwd: '/srv/alpha',
       createdAt: new Date(t0).toISOString(),
       live: true,
-      events: [
-        event(0, 'turn/start', { turn: 1 }),
-        event(1, 'user/message', { content: 'hello' }),
-        event(2, 'assistant/message', { content: 'hi' }),
-        event(3, 'turn/end', { turn: 1, reason: 'complete' }),
-      ],
+      events: fakeTurn(0, t0, 1, 'hello', 'hi'),
     },
     {
       sessionId: 'session-beta',
@@ -63,7 +81,9 @@ export function createFixtures(hostId = 'fake-host'): Fixtures {
       live: false,
       events: [
         event(0, 'turn/start', { turn: 1 }),
-        event(1, 'user/message', { content: 'cold prompt' }),
+        event(1, 'user/message', {
+          id: 'beta-user', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'cold prompt' }],
+        }),
       ],
     },
     {

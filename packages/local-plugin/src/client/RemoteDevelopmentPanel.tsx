@@ -725,7 +725,13 @@ export function RemoteDevelopmentPanel({ api, t }: PanelProps) {
                 : host.detail !== null && (
                   <p className="dshr-detail">{detailLabel(t, host.detail)}</p>
                 )}
-              {host.agentOutdated && <p className="dshr-detail dshr-agent-outdated">{t('settings.agentOutdated')}</p>}
+              {host.agentOutdated && (
+                <p className="dshr-detail dshr-agent-outdated">
+                  {host.hostInfo?.capabilities.includes('file.watch') === false
+                    ? t('settings.agentMissingWatch')
+                    : t('settings.agentOutdated')}
+                </p>
+              )}
               {host.error !== null && (
                 <p className="dshr-host-error" role="alert">
                   {host.errorUi === null

@@ -22,19 +22,17 @@
 
 ## 支持环境
 
-本插件面向 **[官方 DSH Desktop 客户端](https://github.com/deepseek-ai/deepseek-harness)** 开发。支持的 DSH 版本：
+插件适配[官方 DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) 运行时。0.3 版的界面测试使用桌面应用内置 CLI 启动的 Web 界面。
 
 | 组件 | 版本 |
 |---|---|
-| [DSH Desktop / 官方客户端](https://github.com/deepseek-ai/deepseek-harness) | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试） |
-| 插件 | [**0.8.23**](https://www.npmjs.com/package/dsh-remote-local-plugin) |
-| 远端 DSH 运行时 | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)（已测试；新安装跟随本机 DSH 版本） |
-| 远端 Node.js | [**22.19+**](https://nodejs.org/en/download) |
+| DSH | [`0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) 和 `0.2.2-rc.5`，CI 同时覆盖 `0.2.2-rc.2` |
+| 插件 | [插件 `0.8.24`](https://www.npmjs.com/package/dsh-remote-local-plugin)，内含远端 Agent `0.2.15` |
+| 远端运行时 | 新安装默认跟随本机 DSH，可用 `remoteDshVersion` 固定 |
+| 远端 Node.js | DSH 0.3 需要 24.x（至少 24.22.3）或 26.13.1 及以上版本。DSH 0.2 需要 22.19 及以上版本 |
 | 远端操作系统 | Linux 或 macOS |
 
-没有测试过其他 DSH GUI 插件、社区 fork、修改过的客户端、非 DSH GUI，以及测试矩阵之外的 DSH 版本。
-包的依赖范围为了安装兼容性写得较宽，但不代表兼容性承诺或支持范围。桌面客户端和远端运行时
-已在 `0.2.2-rc.5` 上测试，CI 同时构建并测试 `0.2.2-rc.2` 下限；新远端安装默认跟随本机 DSH 版本，可用 `remoteDshVersion` 固定。
+要更新已有主机上的 Agent，请先在本机安装插件，再到 **设置 → 远程开发** 点击 **重新安装**。插件镜像主会话和子代理会话，DSH 0.3 的侧边对话保留在远端。
 
 ## 已实现功能
 
@@ -69,35 +67,35 @@
 dsh-remote-local-plugin
 ```
 
-DSH 会从 npm 安装 bundle。这个包已经包含远端 agent 资源和 terminal-controller fork，不需要再安装其他包。按插件页提示重启 DSH，然后 **Settings → Remote development** 会出现。
+DSH 会从 npm 安装插件及其内置的远端 Agent。DSH 0.3 桌面版选择 **安装 → 立即启用**，然后打开 **设置 → 远程开发**，无需重启。
 
 如果 npmjs.com 对刚发布版本的 `latest` 解析仍旧滞后，可以改为安装当前的精确版本：
 
 ```text
-dsh-remote-local-plugin@0.8.23
+dsh-remote-local-plugin@0.8.24
 ```
-
-每次发新版本时同步更新这个版本号。
 
 ### 从源码安装
 
-开发时克隆仓库并运行安装脚本：
+DSH 0.3 桌面版支持热重载。在仓库根目录构建安装包。
 
 ```sh
 cd /path/to/dsh-remote/dsh-remote
 pnpm install
 pnpm -r build
-./scripts/install-local.sh
+node scripts/release-plugin.mjs
 ```
 
-脚本会构建 workspace，生成一个包含 terminal-controller fork 的单插件 tarball，并安装到 `desktop` profile。安装到 DSH Web profile：
+在 **Plugins → Add plugin** 粘贴最后一条命令输出的 `.tgz` 绝对路径，点击 **Install → Enable now**。插件会重新连接远端主机，无需重启桌面应用。要重载同一版本，在插件详情页关闭再打开插件开关即可。
+
+如果通过 CLI 安装，先打开一次桌面应用来初始化配置，完全退出后运行 `./scripts/install-local.sh`。要安装到 Web profile，请运行以下命令。
 
 ```sh
 ./scripts/install-local.sh --profile web
 # 重启使用该 profile 的 DSH Web 进程
 ```
 
-重新打开 DSH 后出现 **Settings → Remote development**。
+在 **Settings → Remote development** 检查主机状态。
 
 ## 使用
 
@@ -164,7 +162,7 @@ DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic
 
 **本地：** 官方 [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness)，或同核心版本的 DSH Web；需要可通过 key 或 ssh-agent 免交互认证的 `ssh`。只有官方 Desktop 客户端是经过验证的 GUI 目标。
 
-**远端：** Linux 或 macOS，带 SSH server。优先使用 [Node.js 22.19+](https://nodejs.org/en/download)，会从 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 和登录 shell 中查找。找不到可用 Node.js 时，安装器会把官方 Node.js tarball 下载到 `remoteInstallDir`，校验 SHA-256 后解压使用，不需要 root。
+**远端：** Linux 或 macOS，带 SSH server。安装器会从 PATH、nvm、Volta、fnm、Bun、asdf、mise、Nix、Homebrew 和登录 shell 中查找符合版本要求的 [Node.js](https://nodejs.org/en/download)。找不到可用 Node.js 时，安装器会把官方 Node.js tarball 下载到 `remoteInstallDir`，校验 SHA-256 后解压使用，不需要 root。
 
 自动安装 Node.js 需要远端有 `curl` 或 `wget`、`tar`，以及 `sha256sum` 或 `shasum`。不支持 Windows 远端。
 
@@ -190,7 +188,7 @@ DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic
     remoteInstallDir: ~/.local/share/dsh-remote
     # remoteDshVersion: 0.2.2-rc.2  # 固定远端 DSH 版本；省略则跟随本机 DSH 版本
     remotePnpmVersion: 11.21.0
-    remoteNodeVersion: 22.19.0
+    remoteNodeVersion: ''  # 按远端 DSH 版本选择 Node.js
     # 远端可访问的代理；留空则读取远端登录 shell 的环境变量
     remoteInstallProxy: ''
     remoteInstallNoProxy: 127.0.0.1,localhost
@@ -227,21 +225,21 @@ DEEPSEEK_BASE_URL=https://api.deepseek.com/anthropic
 
 - 默认不提供完整的远端 DSH 浏览器 UI。远端会关闭 Remote-Event carrier，让审批 waterfall 到达本地原生 UI；这是让普通会话中的 **Allow once / Reject** 可用的取舍。
 - 本地 workspace anchor 只是元数据句柄。文件列表、预览和终端会路由到远端；远端 diff 和部分高级文件操作仍使用原生 Session 的工具结果。
-- 超过 `mirrorMaxEvents` 的远端 Session 不会镜像；可以调大限制，或直接在远端打开。
+- 长会话首次镜像时，从最近 `mirrorMaxEvents` 条事件中的第一个回合起点开始同步。更早的历史保留在远端。
 - 不支持 Windows 远端，也不支持 relay/NAT 穿透。
 
 ## 故障排查
 
 | 现象 | 处理 |
 |---|---|
-| **Installing** 一直不结束 / `Waiting for remote dsh web…` | 检查 `ssh -o BatchMode=yes my-host true`；安装器会查找 nvm/Volta/fnm，并在需要时自动下载 Node.js。如果主机无法访问 nodejs.org 或缺少校验工具，手动安装 [Node.js 22.19+](https://nodejs.org/en/download)，或使用 `remoteStart: nohup`，然后点 **Reinstall** |
+| **Installing** 一直不结束 / `Waiting for remote dsh web…` | 检查 `ssh -o BatchMode=yes my-host true`；安装器会查找 nvm/Volta/fnm，并在需要时自动下载 Node.js。如果主机无法访问 nodejs.org 或缺少校验工具，手动安装符合版本要求的 [Node.js](https://nodejs.org/en/download)，然后点 **Reinstall** |
 | `does not accept POST` | 远端 agent 太旧；点 **Reinstall** |
 | 侧边栏没有远端 workspace | 用 **Workspaces +** 创建，或到 Settings → Remote development → Workspaces 查看 |
 | 原生 Session 没有回复 | 检查 **Model credentials**；配置远端凭据 |
 | `DeepSeek Messages request failed (404)` | Proxy upstream 必须是 `https://api.deepseek.com/anthropic`；重新安装插件并重连 |
 | 本地出现审批，但远端工具仍失败 | 本地决定已经发出；检查远端工具结果 |
 | 本地终端打开本地 shell | 本地 Session 的预期行为；远端 Session 使用 `Remote · <dir>` 终端 |
-| 远端终端打开本地 zsh | terminal-controller fork 未生效；重新运行 `./scripts/install-local.sh` |
+| 远端终端打开本地 zsh | 检查当前会话是否为镜像、远端是否已连接。重载插件后新建终端 |
 | 远端重启后端口变化 | 点 **Rediscover** |
 
 远端日志：
@@ -280,7 +278,7 @@ pnpm verify
 | [`@dsh-remote/protocol`](packages/protocol) | Wire 类型、surface metadata、cursor、SSE、typed client |
 | [`dsh-remote-local-plugin`](packages/local-plugin) | 自动安装、隧道、proxy、**原生 Session 镜像**、工具、Settings |
 | [`dsh-remote-agent`](packages/remote-agent) | 远端 DSH 插件：workspace、session、prompt、SSE |
-| [`dsh-remote-terminal-controller`](packages/terminal-controller) | 按 Session 路由本地/远端终端的 profile fork |
+| [`dsh-remote-terminal-controller`](packages/terminal-controller) | 旧版终端组件，插件已不再打包 |
 | [`@dsh-remote/installer`](packages/installer) | 插件使用的 bootstrap 库/CLI |
 | [`@dsh-remote/testkit`](packages/testkit) | Fake host 和 wire 契约测试 |
 

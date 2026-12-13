@@ -76,7 +76,10 @@ function session(id: string, meta: Record<string, unknown>, seed: Snapshot['even
   return record
 }
 
-export function harness() {
+export function harness(hooks: {
+  stream?: () => AsyncIterable<unknown>
+  beforePromptAck?: () => Promise<void>
+} = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'dsh-remote-mirror-subagents-'))
   tempDirs.push(stateDir)
 
@@ -93,6 +96,7 @@ export function harness() {
   let remotePresets: readonly RemoteAgentPreset[] | undefined
   const attached: string[] = []
   const archived: string[] = []
+  const unarchived: string[] = []
   const remoteArchived: string[] = []
   const warnings: string[] = []
   let workspaceSeq = 0
@@ -127,7 +131,7 @@ export function harness() {
     },
     async delete() {},
     async archiveSession(id: string) { archived.push(id) },
-    async unarchiveSession() {},
+    async unarchiveSession(id: string) { unarchived.push(id) },
   }
 
   const agents = {
@@ -164,7 +168,7 @@ export function harness() {
       }
     },
     async *followApprovals() {},
-    async *followSessionEvents() {},
+    async *followSessionEvents() { if (hooks.stream) yield* hooks.stream() },
     async *followAssistantFrames() {},
     async setSandboxMode() {},
     async selectModel(_host: string, _session: string, selection: unknown) { selections.push(selection) },
@@ -189,6 +193,7 @@ export function harness() {
     async promptSession(_host: string, sessionId: string, text: string, _mode?: unknown, selection?: { provider: string; model: string }) {
       if (failPrompt) throw new Error('remote prompt failed')
       prompts.push({ sessionId, text, ...selection === undefined ? {} : { selection } })
+      await hooks.beforePromptAck?.()
       return { accepted: true }
     },
   } as unknown as RemoteHostsService
@@ -215,6 +220,7 @@ export function harness() {
     sessions,
     attached,
     archived,
+    unarchived,
     remoteArchived,
     warnings,
     setRemote(next: Summary[]) { remote = next },

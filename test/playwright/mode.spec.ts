@@ -1,5 +1,7 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { appAvailable, startE2EHost, type E2EHost } from './dsh-fixture.ts'
+import { DSH_VERSION, appAvailable, startE2EHost, type E2EHost } from './dsh-fixture.ts'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -15,6 +17,17 @@ test.describe('remote new-session mode selection', () => {
     await page.getByRole('button', { name: 'Continue' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Open sidebar' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Close' }).click({ timeout: 2_000 }).catch(() => {})
+  }
+
+  async function chooseWorkspaceAfterRestart(name: RegExp): Promise<void> {
+    const { page } = host
+    await expect(page.getByRole('button', { name: 'Choose workspace' })).toBeVisible({ timeout: 30_000 })
+    // A host refresh may remount the picker between opening and selection.
+    const item = page.getByRole('menuitem', { name })
+    await expect(async () => {
+      if (!await item.isVisible()) await page.getByRole('button', { name: 'Choose workspace' }).click({ timeout: 2_000 })
+      await item.click({ timeout: 2_000 })
+    }).toPass({ timeout: 20_000 })
   }
 
   async function openBlank(workspaceName: RegExp): Promise<void> {
@@ -34,23 +47,20 @@ test.describe('remote new-session mode selection', () => {
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 20_000 })
   }
 
-  async function openModelMenu(): Promise<void> {
+  async function selectModel(name: string): Promise<void> {
     const page = host.page
     const trigger = page.getByRole('button', { name: 'Select model' })
     const modelItem = page.getByRole('menuitem', { name: /^Model/ })
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (!await modelItem.isVisible().catch(() => false)) {
-        await trigger.click()
-        try {
-          await modelItem.waitFor({ state: 'visible', timeout: 5_000 })
-        } catch {
-          continue
-        }
+    // The native draft uses its own catalog until promotion. Select the
+    // requested model and verify what the remote actually receives below.
+    const choice = page.getByRole('menuitemradio', { name })
+    await expect(async () => {
+      if (!await choice.isVisible()) {
+        if (!await modelItem.isVisible()) await trigger.click({ timeout: 3_000 })
+        await modelItem.click({ timeout: 3_000 })
       }
-      await modelItem.click()
-      return
-    }
-    await modelItem.click()
+      await choice.click({ timeout: 3_000 })
+    }).toPass({ timeout: 20_000 })
   }
 
   async function selectMode(name: string): Promise<void> {
@@ -72,8 +82,7 @@ test.describe('remote new-session mode selection', () => {
     await dismissOverlays()
     await openBlank(/Playwright Remote · Alpha/)
     await expect(page.getByRole('button', { name: 'Select model' })).toBeVisible()
-    await openModelMenu()
-    await page.getByText('DeepSeek-V4-Pro', { exact: true }).click()
+    await selectModel('DeepSeek-V4-Pro')
     await selectMode('PTC')
     expect(host.fake.createRequests).toHaveLength(0)
 
@@ -195,7 +204,18 @@ test.describe('remote new-session mode selection', () => {
   test('keeps a local workspace New Session on the native path', async () => {
     const page = host.page
     await dismissOverlays()
-    const workspace = page.getByRole('treeitem', { name: /Default workspace/ })
+    // DSH only creates a default workspace if no remote row arrived first.
+    const path = join(host.home, 'local-project')
+    mkdirSync(path, { recursive: true })
+    const created = await page.evaluate(async path => {
+      const response = await fetch('/api/dsh-remote', {
+        method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ endpoint: 'local/workspace/create', payload: { path, title: 'LocalProject' } }),
+      })
+      return response.json()
+    }, path)
+    expect(created.ok).toBe(true)
+    const workspace = page.getByRole('treeitem', { name: /LocalProject/ })
     await expect(workspace).toBeVisible({ timeout: 20_000 })
     const before = host.fake.createRequests.length
     let blankRequests = 0
@@ -203,7 +223,7 @@ test.describe('remote new-session mode selection', () => {
       if (request.url().includes('/api/dsh-remote') && (request.postData() ?? '').includes('"endpoint":"host/session/blank"')) blankRequests += 1
     })
     await workspace.hover()
-    await page.getByRole('button', { name: /New session in .*Default workspace/ }).click()
+    await page.getByRole('button', { name: /New session in .*LocalProject/ }).click()
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 20_000 })
     await page.waitForTimeout(500)
     expect(blankRequests).toBe(0)
@@ -227,14 +247,14 @@ test.describe('remote new-session mode selection', () => {
     })
     expect(created.ok).toBe(true)
     expect(created.body.ok).toBe(true)
-    const workspace = page.getByRole('treeitem', { name: /Playwright Remote · Alpha/ })
+    const workspace = page.getByRole('treeitem', { name: /Playwright Remote · NewCreated/ })
     await expect(workspace).toBeVisible({ timeout: 30_000 })
     await workspace.hover()
     const blankResponse = page.waitForResponse(response =>
       response.url().includes('/api/dsh-remote')
       && (response.request().postData() ?? '').includes('"endpoint":"host/session/blank"'),
     { timeout: 20_000 })
-    await page.getByRole('button', { name: /New session in .*Alpha/ }).click()
+    await page.getByRole('button', { name: /New session in .*NewCreated/ }).click()
     const response = await blankResponse
     expect(response.ok()).toBeTruthy()
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 20_000 })
@@ -244,6 +264,7 @@ test.describe('remote new-session mode selection', () => {
     await input.press('Enter')
     await expect.poll(() => host.fake.createRequests.length, { timeout: 20_000 }).toBe(before + 1)
     await expect.poll(() => host.fake.promptRequests.at(-1)?.text, { timeout: 20_000 }).toBe('new workspace prompt')
+    expect(host.fake.createRequests.at(-1)?.workspaceId).toBe(created.body.value.workspaceId)
   })
 
   test('retries a failed native promotion without creating a second remote Session or running locally', async () => {
@@ -266,8 +287,7 @@ test.describe('remote new-session mode selection', () => {
     const url = await host.restart()
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     await dismissOverlays()
-    await page.getByRole('button', { name: 'Choose workspace' }).click()
-    await page.getByRole('menuitem', { name: /Playwright Remote · RetryWorkspace/ }).click()
+    await chooseWorkspaceAfterRestart(/Playwright Remote · RetryWorkspace/)
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 30_000 })
     const beforeCreate = host.fake.createRequests.length
     const beforePrompts = host.fake.promptRequests.length
@@ -277,11 +297,16 @@ test.describe('remote new-session mode selection', () => {
     await input.press('Enter')
     await expect.poll(() => host.fake.createRequests.length, { timeout: 20_000 }).toBe(beforeCreate + 1)
     expect(host.fake.promptRequests).toHaveLength(beforePrompts)
-    expect(host.fake.failPromptText).toBeUndefined()
+    await expect.poll(() => host.fake.failPromptText, { timeout: 20_000 }).toBeUndefined()
     await input.fill('retry native prompt two')
     await input.press('Enter')
-    await expect.poll(() => host.fake.promptRequests.length, { timeout: 20_000 }).toBe(beforePrompts + 1)
-    expect(host.fake.promptRequests.at(-1)?.text).toBe('retry native prompt two')
+    // 0.3 returns the failed step's unclaimed message to the inbox. The
+    // next step must forward both user messages, in order, exactly once.
+    const expected = DSH_VERSION.startsWith('0.2.')
+      ? ['retry native prompt two']
+      : ['retry native prompt', 'retry native prompt two']
+    await expect.poll(() => host.fake.promptRequests.slice(beforePrompts).map(request => request.text),
+      { timeout: 20_000 }).toEqual(expected)
     expect(host.fake.createRequests).toHaveLength(beforeCreate + 1)
   })
 
@@ -339,8 +364,7 @@ test.describe('remote new-session mode selection', () => {
     const url = await host.restart()
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     await dismissOverlays()
-    await page.getByRole('button', { name: 'Choose workspace' }).click()
-    await page.getByRole('menuitem', { name: /Playwright Remote · ClaimWorkspace/ }).click()
+    await chooseWorkspaceAfterRestart(/Playwright Remote · ClaimWorkspace/)
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 30_000 })
 
     const page2 = await host.browser.newPage()
@@ -378,19 +402,18 @@ test.describe('remote new-session mode selection', () => {
     const url = await host.restart()
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     await dismissOverlays()
-    await page.getByRole('button', { name: 'Choose workspace' }).click()
-    await page.getByRole('menuitem', { name: /Playwright Remote · Beta/ }).click()
+    await chooseWorkspaceAfterRestart(/Playwright Remote · Beta/)
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 30_000 })
-    await openModelMenu()
-    await page.getByRole('menuitemradio', { name: 'DeepSeek-V4.1-Flash' }).click()
+    await selectModel('DeepSeek-V4.1-Flash')
     await selectMode('PTC')
     const before = host.fake.createRequests.length
     const input = page.locator('textarea, [contenteditable="true"]').first()
+    const beforePrompts = host.fake.promptRequests.length
     await input.fill('native restart prompt')
     await input.press('Enter')
     await expect.poll(() => host.fake.createRequests.length, { timeout: 20_000 }).toBe(before + 1)
     expect(host.fake.createRequests.at(-1)?.agentPreset).toBe('ptc')
-    await expect.poll(() => host.fake.promptRequests.length, { timeout: 20_000 }).toBeGreaterThan(0)
+    await expect.poll(() => host.fake.promptRequests.length, { timeout: 20_000 }).toBe(beforePrompts + 1)
     expect(host.fake.promptRequests.at(-1)?.text).toBe('native restart prompt')
     expect(host.fake.promptRequests.at(-1)?.provider).toBe('deepseek-official')
     expect(host.fake.promptRequests.at(-1)?.model).toBe('deepseek-flash')

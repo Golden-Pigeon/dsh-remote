@@ -253,9 +253,10 @@ export class RemoteAgentService {
       const live = this.ctx.sessions.get(sessionId as SessionId)
       const snapshot = persisted.get(sessionId)
       const header = live?.header ?? snapshot?.header
-      if (header === undefined) return
+      const projected = header && toHeaderLike(header)
+      if (projected === undefined) return
       summaries.push(projectSession({
-        header: toHeaderLike(header),
+        header: projected,
         live: live !== undefined,
         eventCount: live !== undefined ? live.seq : snapshot?.eventCount ?? null,
         workspaceId: sessionWorkspace,
@@ -791,7 +792,9 @@ export class RemoteAgentService {
       return new Map(snapshots.map(snapshot => [String(snapshot.header.id), snapshot]))
     } catch (error) {
       this.ctx.logger.warn('dsh-remote-agent: session persistence list failed: %s', String(error))
-      return new Map()
+      // Clients reconcile missing subagents as removals. Only a successful
+      // scan is authoritative enough to prune their local mirrors.
+      throw new RemoteProtocolError({ code: 'internal', message: 'session persistence list failed', cause: error })
     }
   }
 }
@@ -834,13 +837,17 @@ function toWorkspaceLike(workspace: Workspace): WorkspaceLike {
   }
 }
 
-function toHeaderLike(header: SessionHeader): SessionHeaderLike {
+// Rewind children take the source's place as top-level sessions. Side
+// conversations have no independent address in protocol v1.
+function toHeaderLike(header: SessionHeader): SessionHeaderLike | undefined {
+  const origin: string | undefined = header.origin
+  if (origin === 'side') return undefined
   return {
     id: String(header.id),
     createdAt: header.createdAt,
     ...header.cwd === undefined ? {} : { cwd: header.cwd },
-    ...header.origin === undefined ? {} : { origin: header.origin },
-    ...header.parentSession === undefined ? {} : { parentSession: header.parentSession },
+    ...header.origin === 'subagent' ? { origin: header.origin } : {},
+    ...header.origin !== 'subagent' || header.parentSession === undefined ? {} : { parentSession: header.parentSession },
   }
 }
 

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { appAvailable, startE2EHost, type E2EHost } from './dsh-fixture.ts'
+import { appAvailable, newAlphaSession, startE2EHost, type E2EHost } from './dsh-fixture.ts'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -17,19 +17,17 @@ test.describe('mirrored Session model catalog', () => {
     await page.getByRole('button', { name: 'Continue' }).click({ timeout: 3_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Open sidebar' }).click({ timeout: 3_000 }).catch(() => {})
 
-    const workspace = page.getByRole('treeitem', { name: /Playwright Remote · Alpha/ })
-    await expect(workspace).toBeVisible({ timeout: 30_000 })
-    await workspace.hover()
-    await page.getByRole('button', { name: /New session in / }).click()
+    await newAlphaSession(page)
     await expect(page.locator('button').filter({ hasText: /^Standard mode$/ })).toBeVisible({ timeout: 20_000 })
 
     const trigger = page.getByRole('button', { name: 'Select model' })
-    await trigger.click()
     const modelItem = page.getByRole('menuitem', { name: /^Model/ })
-    await expect(modelItem).toBeVisible({ timeout: 10_000 })
-    await modelItem.click()
-
-    await expect(page.getByText('Remote · DeepSeek', { exact: true })).toBeVisible({ timeout: 15_000 })
+    // A directory refresh can dismiss the first menu while the draft mounts.
+    await expect(async () => {
+      if (!await modelItem.isVisible()) await trigger.click({ timeout: 2_000 })
+      await modelItem.click({ timeout: 2_000 })
+      await expect(page.getByText('Remote · DeepSeek', { exact: true })).toBeVisible({ timeout: 2_000 })
+    }).toPass({ timeout: 15_000 })
     await expect(page.getByText('DeepSeek', { exact: true })).toHaveCount(0)
     await expect(page.getByText('DeepSeek-V4-Pro', { exact: true })).toBeVisible()
     await page.getByText('DeepSeek-V4-Pro', { exact: true }).click()

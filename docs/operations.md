@@ -6,8 +6,7 @@ side itself.
 
 ## 1. Install the local plugin
 
-Run the installer; it can install while DSH Desktop is open. Restart the app afterwards to load the new
-host and client bundles:
+Open DSH Desktop once to initialize its profile, then fully quit the app before running the installer.
 
 ```sh
 cd /path/to/dsh-remote/dsh-remote
@@ -22,8 +21,7 @@ For a DSH Web profile:
 ```
 
 The script installs dependencies, builds all packages, packs the remote agent into the local plugin,
-packs the terminal-controller fork, and adds both to the chosen profile. The desktop app may stay
-running during installation; restart it afterwards to load the new bundles.
+and adds the plugin to the chosen profile. Reopen Desktop to load the new bundles.
 
 ## 2. Add a host
 
@@ -76,9 +74,8 @@ The **Workspace files** and **New terminal** panels are Session-scoped:
 - local Session: stock local workspace files and local PTY;
 - remote mirror Session: agent-backed remote file listing/preview and an agent PTY in the remote workspace, both over the existing SSH tunnel. Older agents must be reinstalled; file/terminal actions fail with a Reinstall instruction rather than opening extra SSH connections.
 
-The install script also installs the `dsh-remote-terminal-controller` profile fork. It disables the
-stock terminal-controller row and inserts the fork so `ClientTerminals` is constructed with the
-Session-routing provider. This is profile-local; `app.asar` is untouched.
+The source build keeps DSH’s native terminal controller. Its host adapter routes mirrored
+sessions over the SSH tunnel and delegates local sessions to DSH.
 
 The Settings page is for host/workspace management only; the remote conversation is not a drawer or
 iframe.
@@ -126,9 +123,9 @@ remote direct or configure the key.
   model before prompting.
 - The mirror polls the remote log at `mirrorPollMs`, appends only contiguous events, and stops when a
   cold remote session is fully caught up. A new prompt restarts it.
-- Remote sessions longer than `mirrorMaxEvents` are skipped with a warning; increase the limit or
-  work on the remote host directly.
-- On plugin restart, old local mirrors are archived and recreated from the current remote log.
+- Long sessions start at the first turn boundary within the last `mirrorMaxEvents` events.
+  Titles that depend on omitted prompts are skipped.
+- On DSH 0.3, the plugin reopens existing mirror logs on restart and applies new events.
 
 ## Configuration
 
@@ -152,7 +149,7 @@ Local plugin profile override:
     remoteInstallDir: ~/.local/share/dsh-remote
     # remoteDshVersion: 0.2.2-rc.2  # pin a remote DSH version; omit to follow the local one
     remotePnpmVersion: 11.21.0
-    remoteNodeVersion: 22.19.0
+    remoteNodeVersion: ''  # select the Node.js version for the target DSH runtime
     autoInstallNode: true
     remoteStart: systemd            # systemd | nohup | none
     provisionTimeoutMs: 600000

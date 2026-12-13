@@ -67,6 +67,29 @@ describe('mirror subagent sessions', () => {
     }
   })
 
+  it('reattaches a pruned child after reload without losing its descriptor or replaying the prefix', async () => {
+    const test = harness()
+    test.setRemote([parent, child])
+    test.setSnapshot(parent.sessionId, parentSnapshot([child.sessionId]))
+    test.setSnapshot(child.sessionId, descriptorSnapshot())
+    await test.service.start()
+    test.setRemote([parent])
+    await test.service.sync()
+    await test.service.dispose()
+    const resumed = test.newService()
+    try {
+      test.setRemote([parent, child])
+      test.setSnapshot(child.sessionId, { live: false, truncated: true, cursor: 3, events: [
+        { seq: 2, type: 'turn/end', data: { turn: 1 } },
+      ] })
+      await resumed.start()
+      assert.deepEqual(test.unarchived, [child.sessionId])
+      assert.ok(test.liveAgents.has(child.sessionId))
+      assert.deepEqual(test.sessions.get(child.sessionId)?.snapshotEvents().map(e => e.type),
+        ['subagent/descriptor', 'turn/start', 'turn/end'])
+    } finally { await resumed.dispose(); await test.ctx.fiber.dispose() }
+  })
+
   it('leaves a child unmirrored when its window lost the descriptor', async () => {
     const test = harness()
     test.setRemote([parent, child])

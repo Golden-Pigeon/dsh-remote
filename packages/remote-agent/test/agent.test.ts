@@ -20,6 +20,7 @@ import {
   toWireEvent,
 } from '../src/projection.ts'
 import { AsyncQueue } from '../src/queue.ts'
+import { RemoteAgentService } from '../src/service.ts'
 import {
   openState,
   parseState,
@@ -121,6 +122,17 @@ describe('state file', () => {
 })
 
 describe('projection', () => {
+  it('does not present a failed persistence scan as an empty session list', async () => {
+    const service = await RemoteAgentService.create({
+      effect() {},
+      logger: { info() {}, warn() {} },
+      webServer: { port: 12345, getOrigin: () => 'http://127.0.0.1:12345' },
+      workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+      sessionPersistence: { async list() { throw new Error('read failed') } },
+    } as never, { stateFile: join(await tempDir(), 'agent.json') })
+    await assert.rejects(service.listSessions(), { code: 'internal', retryable: true })
+  })
+
   it('projects workspaces and session summaries', () => {
     const workspace = projectWorkspace({
       id: 'w1',
