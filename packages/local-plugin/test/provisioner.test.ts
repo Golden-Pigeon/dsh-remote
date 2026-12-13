@@ -92,7 +92,8 @@ describe('installer failure surfacing', () => {
 
   it('tells the operator which Node.js version is required', () => {
     const ui = installerUi(installerErrorForExit(22))
-    assert.equal(ui.params?.required, '22.19.0')
+    assert.equal(ui.params?.required, '>=22.19.0')
+    assert.equal(installerUi(installerErrorForExit(22), '0.3.0-rc.1').params?.required, '^24.22.3 || >=26.13.1')
   })
 })
 

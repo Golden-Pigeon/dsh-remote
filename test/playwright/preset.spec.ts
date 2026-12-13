@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { appAvailable, startE2EHost, type E2EHost } from './dsh-fixture.ts'
+import { appAvailable, newAlphaSession, startE2EHost, type E2EHost } from './dsh-fixture.ts'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -25,15 +25,18 @@ test.describe('remote agent preset scope', () => {
     await page.getByRole('button', { name: 'Continue' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Open sidebar' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Close' }).click({ timeout: 2_000 }).catch(() => {})
-    const workspace = page.getByRole('treeitem', { name: /Playwright Remote · Alpha/ })
-    await expect(workspace).toBeVisible({ timeout: 30_000 })
-    await workspace.hover()
-    await page.getByRole('button', { name: /New session in / }).click()
+    await newAlphaSession(page)
 
     const chip = page.locator('button').filter({ hasText: /^Standard mode$/ })
     await expect(chip).toBeVisible({ timeout: 20_000 })
-    await chip.click()
-    await expect(page.getByRole('menuitem', { name: /^Standard mode/ })).toBeVisible({ timeout: 10_000 })
+    const openModes = async () => {
+      const standard = page.getByRole('menuitem', { name: /^Standard mode/ })
+      await expect(async () => {
+        if (!await standard.isVisible()) await chip.click({ timeout: 2_000 })
+        await expect(standard).toBeVisible({ timeout: 2_000 })
+      }).toPass({ timeout: 10_000 })
+    }
+    await openModes()
     await expect(page.getByRole('menuitem', { name: /^PTC mode/ })).toHaveCount(0)
     await expect(page.getByRole('menuitem', { name: /^Minimal mode/ })).toHaveCount(0)
     await expect(page.getByRole('menuitem', { name: /^Creator mode/ })).toHaveCount(0)
@@ -45,10 +48,8 @@ test.describe('remote agent preset scope', () => {
     await page.getByRole('button', { name: 'Continue' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Open sidebar' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Close' }).click({ timeout: 2_000 }).catch(() => {})
-    const remounted = page.locator('button').filter({ hasText: /^Standard mode$/ })
-    await expect(remounted).toBeVisible({ timeout: 20_000 })
-    await remounted.click()
-    await expect(page.getByRole('menuitem', { name: /^Standard mode/ })).toBeVisible({ timeout: 10_000 })
+    await expect(chip).toBeVisible({ timeout: 20_000 })
+    await openModes()
     await expect(page.getByRole('menuitem', { name: /^PTC mode/ })).toHaveCount(0)
     await page.keyboard.press('Escape')
 

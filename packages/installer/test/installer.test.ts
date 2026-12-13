@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 import { fromOptions, renderBootstrapScript, renderSystemdUnit, shellPath } from '../src/bootstrap.ts'
 import { commandPlan, plannedTarballName, tarballNameForVersion } from '../src/commands.ts'
@@ -23,6 +24,25 @@ describe('installer options', () => {
     assert.equal(options.nodeVersion, '22.19.0')
     assert.equal(options.autoInstallNode, true)
     assert.equal(options.strictHostKeyChecking, 'accept-new')
+  })
+
+  it('checks the target DSH Node engine including patch floors and the gap at Node 25', () => {
+    const args = [...baseArgs, '--dsh-version', '0.3.0-rc.1']
+    const options = parseArgs(args)
+    assert.equal(options.nodeVersion, '24.22.3')
+    assert.equal(parseArgs([...args, '--node-version', '26.13.1']).nodeVersion, '26.13.1')
+    const supported = (script: string, node: string, installed?: string) => {
+      const check = script.match(/node_supported\(\) \{\s*node -e '([^']+)'/u)?.[1]
+      assert.ok(check)
+      const version = installed ?? script.match(/^DSH_VERSION='([^']+)'/mu)?.[1]
+      return runInNewContext(check, { process: { argv: ['node', version], versions: { node }, exit: (code: number) => code } }) === 0
+    }
+    const script = fromOptions(options, '/tmp/agent.tgz')
+    for (const node of ['22.19.0', '24.22.2', '25.0.0', '26.13.0']) assert.equal(supported(script, node), false, node)
+    for (const node of ['24.22.3', '24.23.0', '26.13.1', '27.0.0']) assert.equal(supported(script, node), true, node)
+    assert.equal(supported(fromOptions(parseArgs(baseArgs), '/tmp/agent.tgz'), '22.19.0'), true)
+    assert.equal(supported(script, '22.19.0', '0.2.2-rc.5'), true)
+    assert.equal(supported(fromOptions(parseArgs(baseArgs), '/tmp/agent.tgz'), '22.19.0', '0.3.0-rc.1'), false)
   })
 
   it('accepts a positional target and explicit flags', () => {

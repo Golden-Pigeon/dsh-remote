@@ -14,9 +14,8 @@ pnpm -r build
 node scripts/release-plugin.mjs
 ```
 
-`release-plugin.mjs` creates one package tarball. The terminal-controller fork is copied into
-`node_modules/dsh-remote-terminal-controller` and declared as a bundled dependency, so DSH users only
-install `dsh-remote-local-plugin`.
+`release-plugin.mjs` packages the local host, client, profile patch and remote agent together.
+DSH supplies its native terminal controller.
 
 ## Publish automatically
 
@@ -52,7 +51,7 @@ npm publish packages/local-plugin/dsh-remote-local-plugin-<version>.tgz --access
 Then verify in a clean DSH profile:
 
 ```text
-Plugins → Add plugin → dsh-remote-local-plugin → Install → Restart
+Plugins → Add plugin → dsh-remote-local-plugin → Install → Enable now
 ```
 
 ## Release through GitHub Actions
@@ -75,5 +74,5 @@ before it becomes live on npm.
 
 Keep `engines.dsh` aligned with the DSH releases exercised by `pnpm -r test`; DSH's compatibility
 gate reads it before `@deepseek-ai/dsh*` peer ranges, and `dsh.compatibility.dsh` is metadata only.
-The current supported and tested client is the official [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5); other DSH GUI plugins, forks,
-modified clients, non-DSH GUIs, and other DSH versions have not been tested.
+The compatibility matrix covers the official DSH runtimes `0.2.2-rc.2`, `0.2.2-rc.5` and
+`0.3.0-rc.1`. Check both host and agent metadata when adding a new prerelease.

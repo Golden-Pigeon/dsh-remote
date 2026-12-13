@@ -24,21 +24,20 @@ Local DSH                                         Remote host
 
 ## Supported environment
 
-This plugin is developed for the **official DSH Desktop application**. Supported DSH versions:
+The plugin supports the official [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness)
+runtime. The 0.3 UI checks run in the Web interface served by the Desktop app's CLI.
 
-| Component | Version |
+| Component | Versions |
 |---|---|
-| [DSH Desktop / official client](https://github.com/deepseek-ai/deepseek-harness) | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested) |
-| Plugin | [**0.8.23**](https://www.npmjs.com/package/dsh-remote-local-plugin) |
-| Remote DSH runtime | [**0.2.2-rc.5**](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested; new installs follow the local DSH version) |
-| Remote Node.js | [**22.19+**](https://nodejs.org/en/download) |
+| DSH | [`0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) and `0.2.2-rc.5`. CI also covers `0.2.2-rc.2` |
+| Plugin | [Plugin `0.8.24`](https://www.npmjs.com/package/dsh-remote-local-plugin) with remote agent `0.2.15` |
+| Remote runtime | Follows local DSH on new installs unless pinned with `remoteDshVersion` |
+| Remote Node.js | DSH 0.3 requires 24.x from 24.22.3 or 26.13.1 and newer. DSH 0.2 requires 22.19+ |
 | Remote OS | Linux or macOS |
 
-Other DSH GUI plugins, community forks, modified clients, non-DSH GUIs, and other DSH versions have
-**not** been tested. The package's dependency range is intentionally permissive for installation, but
-it is not a compatibility or support guarantee. The desktop client and the remote runtime are tested
-on `0.2.2-rc.5`; CI also builds and tests the `0.2.2-rc.2` floor. New remote installs follow the local
-DSH runtime version by default and can be pinned with `remoteDshVersion`.
+To update the agent on an existing host, install the plugin locally and choose **Reinstall**
+in **Settings → Remote development**. The mirror includes main sessions and subagents. DSH 0.3 side conversations stay
+on the remote host.
 
 ## What works now
 
@@ -75,39 +74,40 @@ Open **Plugins → Add plugin** and enter:
 dsh-remote-local-plugin
 ```
 
-The package is published on [npm](https://www.npmjs.com/package/dsh-remote-local-plugin); DSH installs the bundle from the registry. The package includes the remote agent asset and the
-terminal-controller fork, so there is nothing else to install. Restart DSH when the plugin page asks
-for it; **Settings → Remote development** then appears.
+DSH installs the plugin and its bundled remote agent from [npm](https://www.npmjs.com/package/dsh-remote-local-plugin).
+On DSH 0.3 Desktop, choose **Install → Enable now** and open **Settings → Remote development**.
 
 If npmjs.com still resolves an older `latest` tag for a newly published release, install the exact
 current version instead:
 
 ```text
-dsh-remote-local-plugin@0.8.23
+dsh-remote-local-plugin@0.8.24
 ```
-
-Keep this pinned version in sync with each release.
 
 ### From a source checkout
 
-For development, clone the repository and run the installer:
+To update DSH 0.3 Desktop while it is running, build the plugin from the repository root.
 
 ```sh
 cd /path/to/dsh-remote/dsh-remote
 pnpm install
 pnpm -r build
-./scripts/install-local.sh
+node scripts/release-plugin.mjs
 ```
 
-The script builds the workspace, creates a single plugin tarball containing the terminal-controller
-fork, and installs that tarball into the `desktop` profile. For a DSH Web profile:
+Paste the printed absolute `.tgz` path into **Plugins → Add plugin** and choose **Install → Enable now**.
+The plugin reconnects to your hosts without restarting Desktop. To reload the same version, toggle
+the plugin off and on in its details page.
+
+For CLI installation, open Desktop once to initialize its profile, then fully quit it before
+running `./scripts/install-local.sh`. To install into a DSH Web profile, run
 
 ```sh
 ./scripts/install-local.sh --profile web
 # restart that DSH Web process
 ```
 
-Reopen DSH. **Settings → Remote development** appears.
+Check host status under **Settings → Remote development**.
 
 ## Use
 
@@ -223,7 +223,7 @@ direct / Remote default**.
 
 **Local:** official [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) or DSH Web with the same core version, plus `ssh` with key or ssh-agent auth. Only the official Desktop client is a verified GUI target.
 
-**Remote:** Linux or macOS with an SSH server. [Node.js 22.19+](https://nodejs.org/en/download) is preferred and discovered through
+**Remote:** Linux or macOS with an SSH server. The installer looks for a compatible [Node.js](https://nodejs.org/en/download) runtime through
 PATH, nvm, Volta, fnm, Bun, asdf, mise, Nix, Homebrew, and the login shell. When no usable Node.js is
 found, the installer downloads the official [Node.js tarball](https://nodejs.org/en/download) into `remoteInstallDir`, verifies its
 SHA-256 checksum, and uses it without root. This needs `curl` or `wget`, `tar`, and `sha256sum` or
@@ -263,7 +263,7 @@ remote model requests use it as well, not just the installer.
     remoteInstallDir: ~/.local/share/dsh-remote
     # remoteDshVersion: 0.2.2-rc.2  # pin a remote DSH version; omit to follow the local DSH version
     remotePnpmVersion: 11.21.0
-    remoteNodeVersion: 22.19.0
+    remoteNodeVersion: ''  # select a Node.js release for the target DSH version
     # Remote-visible proxy for Node/npm/DSH downloads. Empty means inspect the remote login shell.
     remoteInstallProxy: ''
     remoteInstallNoProxy: 127.0.0.1,localhost
@@ -306,22 +306,22 @@ The remote agent config remains available for advanced deployments:
 - The local workspace anchor is a metadata handle. File listing, preview, and terminal are routed to
   the remote workspace; remote diffs and some advanced file actions still use the native session's
   own tool results.
-- A remote session longer than `mirrorMaxEvents` is not mirrored; increase the limit or open it on the
-  remote host directly.
+- For long sessions, the initial mirror starts at the first turn boundary in the last
+  `mirrorMaxEvents` events. Earlier history stays on the remote host.
 - Windows remotes and relay/NAT traversal are not supported.
 
 ## Troubleshooting
 
 | Symptom | Action |
 |---|---|
-| **Installing** never finishes / `Waiting for remote dsh web…` | Check `ssh -o BatchMode=yes my-host true`; the installer discovers nvm/Volta/fnm and automatically downloads Node.js when needed. If the host blocks nodejs.org or checksum tools, install [Node.js 22.19+](https://nodejs.org/en/download) manually or use `remoteStart: nohup`; then **Reinstall** |
+| **Installing** never finishes / `Waiting for remote dsh web…` | Check `ssh -o BatchMode=yes my-host true`; the installer discovers nvm/Volta/fnm and automatically downloads Node.js when needed. If the host blocks nodejs.org or checksum tools, install a compatible [Node.js](https://nodejs.org/en/download) manually and click **Reinstall** |
 | `does not accept POST` | Remote agent is old; click **Reinstall** |
 | No remote workspace in sidebar | Use **Workspaces +**, or Settings → Remote development → Workspaces |
 | Native session has no reply | Check **Model credentials**; configure remote credentials |
 | `DeepSeek Messages request failed (404)` | Proxy upstream must be `https://api.deepseek.com/anthropic`; the fixed proxy joins/preserves the provider prefix. Reinstall the local plugin and reconnect |
 | Approval appears locally but remote tool still fails | The local decision was sent; check the remote tool result |
 | Local terminal opens local shell | Expected for local Sessions; remote Sessions use `Remote · <dir>` terminals |
-| Remote terminal opens local zsh | The terminal-controller fork is not active; run `./scripts/install-local.sh` again |
+| Remote terminal opens local zsh | Check that the session is mirrored and the remote host is connected. Reload the plugin and open a new terminal |
 | Port changed after remote restart | Click **Rediscover** |
 
 Remote logs: `journalctl --user -u dsh-remote-agent -f` or `$DSH_HOME/remote-agent/web.log`.
@@ -356,7 +356,7 @@ into the ordinary Conversation UI, a second follow-up, and a remote tool call/re
 | [`@dsh-remote/protocol`](packages/protocol) | Wire types, surface metadata, cursor, SSE, typed client |
 | [`dsh-remote-local-plugin`](packages/local-plugin) | Provisioning, tunnel, proxy, **native session mirror**, tools, Settings |
 | [`dsh-remote-agent`](packages/remote-agent) | Remote host plugin for workspaces, sessions, prompts, SSE |
-| [`dsh-remote-terminal-controller`](packages/terminal-controller) | Profile fork routing local vs mirrored terminals |
+| [`dsh-remote-terminal-controller`](packages/terminal-controller) | Legacy controller, excluded from the plugin bundle |
 | [`@dsh-remote/installer`](packages/installer) | Bootstrap library/CLI used by the plugin |
 | [`@dsh-remote/testkit`](packages/testkit) | Fake host and wire contract tests |
 

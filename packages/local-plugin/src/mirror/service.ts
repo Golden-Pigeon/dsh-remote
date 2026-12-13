@@ -19,9 +19,9 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { createScope, scopeTarget, type Scope } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import type { ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
-import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import { interruptedTurnClosers, type Session, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import type { Workspace, WorkspaceId, WorkspaceDomainState } from '@deepseek-ai/dsh-workspace'
 import type {
   ApprovalOutcome,
@@ -37,8 +37,10 @@ import type {
 } from '@dsh-remote/protocol'
 import type { ResolvedConfig } from '../config.ts'
 import { singleFlight } from './inflight.ts'
+import { MirrorSessions } from './session-store.ts'
 import { isTestHidden, loadTestVisibility, type TestVisibility } from './test-visibility.ts'
-import { abandonedTurnEnd } from './recovery.ts'
+import { abandonedTurnEnd, lastTurnBoundary } from './recovery.ts'
+import { isMirrorNoise, remapRemoteEvent, restoreReferences } from './replay.ts'
 import type { HostView } from '../hosts/types.ts'
 import type { RemoteHostsService } from '../service.ts'
 
@@ -63,6 +65,8 @@ interface MirrorRecord {
   /** Local parent Session id when this record mirrors a remote subagent child. */
   readonly parentSessionId?: string
   lastSeq: number
+  /** V4 numbers local turns from 1. Null waits for the first intact turn. */
+  turnOffset?: number | null
   updatedAt: string
 }
 
@@ -88,6 +92,8 @@ interface WorkspaceRecord {
 interface MirrorState {
   readonly version: number
   sessions: Record<string, MirrorRecord>
+  /** Preserve the cursor for archived children whose fixed ids may return. */
+  archivedChildren?: Record<string, MirrorRecord>
   workspaces: Record<string, WorkspaceRecord>
   /** Mirror keys hidden by the test-only manifest; used to restore on unhide. */
   testHidden: string[]
@@ -121,6 +127,9 @@ interface MirrorRuntime {
   assistantAttempt: { attemptId: string; revision: number; turn: number; step: number; index: number; ended: boolean; settled: boolean; emitted: boolean } | undefined
   durableAssistantSteps: Set<string>
   latestTurn: number
+  /** DSH can repair an open local tail before the remote turn has ended. */
+  repairedTail: boolean
+  stepOffset: number
   awaitingTurn: number | null
   awaitingStarted: boolean
   applyingRemote: boolean
@@ -469,6 +478,7 @@ export class RemoteMirrorService {
   }
 
   #ctx: Context
+  readonly #mirrorSessions: MirrorSessions
   #hosts: RemoteHostsService
   #config: ResolvedConfig
   #state: MirrorState = { version: MIRROR_VERSION, sessions: {}, workspaces: {}, testHidden: [] }
@@ -496,6 +506,7 @@ export class RemoteMirrorService {
 
   constructor(ctx: Context, hosts: RemoteHostsService, config: ResolvedConfig) {
     this.#ctx = ctx
+    this.#mirrorSessions = new MirrorSessions(ctx)
     this.#hosts = hosts
     this.#config = config
   }
@@ -538,7 +549,7 @@ export class RemoteMirrorService {
         throw new Error('Remote mirror is reconnecting; wait for the remote host before reopening this session.')
       }
     }) as never, { global: true, prepend: true } as never)
-    const offDisposed = this.#ctx.on('agent/disposed' as never, ((agent: { id: SessionId }) => {
+    const offDisposed = this.#ctx.on('agent/disposed', ({ agent }) => {
       const abandoned = this.#promotions.get(String(agent.id))
       this.#promotions.delete(String(agent.id))
       if (abandoned !== undefined) void this.#archiveAbandonedPromotion(abandoned)
@@ -551,14 +562,8 @@ export class RemoteMirrorService {
       if (pending?.remoteSessionId !== undefined && !hasMirror) {
         void this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
-    }) as never, { global: true } as never)
-    const offPreStep = this.#ctx.root.on('agent/pre-step' as never, (async (payload: {
-      agent: { id: SessionId; session: Session }
-      messages: unknown[]
-      turn: number
-      step: number
-      signal: AbortSignal
-    }, next: () => Promise<{ kind: string }>) => {
+    }, { global: true })
+    const offPreStep = this.#ctx.on('agent/pre-step', async (payload, next) => {
       const agent = payload.agent
       if (agent instanceof RemoteMirrorAgent || agent instanceof LazyRemoteMirrorAgent) return next()
       if (agent.session.header.parentSession !== undefined) return next()
@@ -576,13 +581,13 @@ export class RemoteMirrorService {
           if (retry) throw new Error('remote promotion target disappeared')
           return next()
         }
-        await this.#promoteNativeDraft(agent, userMessages, target)
-        return { kind: 'reject' }
+        await this.#promoteNativeDraft(agent, userMessages, target, payload.signal)
+        return { kind: 'reject' as const }
       } catch (error) {
         this.#ctx.logger.warn('dsh-remote-local: could not promote native draft %s: %s', agent.id, String(error))
         throw error
       }
-    }) as never)
+    }, { global: true })
     const offSelection = this.#ctx.on('session/event' as never, ((session: Session, event: SessionEvent) => {
       this.#onLocalSessionEvent(session, event)
     }) as never, { global: true } as never)
@@ -616,7 +621,11 @@ export class RemoteMirrorService {
       runtime.stream?.abort()
       runtime.assistant?.abort()
     }
-    for (const dispose of this.#registrations.values()) await dispose()
+    for (const dispose of this.#registrations.values()) {
+      try { await dispose() } catch (error) {
+        this.#ctx.logger.warn('dsh-remote-local: agent cleanup failed: %s', String(error))
+      }
+    }
     this.#registrations.clear()
     for (const controller of this.#approvalStreams.values()) controller.abort()
     this.#approvalStreams.clear()
@@ -631,7 +640,7 @@ export class RemoteMirrorService {
         await this.#archiveRemoteSession(pending.hostId, pending.remoteSessionId)
       }
     }
-    await this.#save()
+    try { await this.#mirrorSessions.dispose() } finally { await this.#save() }
   }
 
   /** Reconcile connected hosts with the local workspace/session catalog. */
@@ -892,6 +901,15 @@ export class RemoteMirrorService {
       if (parent === undefined) return undefined
       return (await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId))?.localSessionId
     }
+    // The global list can be newer than the per-workspace response above.
+    // Never attach a known workspace's session to a synthetic second owner.
+    if (summary.workspaceId !== null) {
+      const owner = workspaces.find(item => item.workspaceId === summary.workspaceId)
+      if (!owner || isTestHidden(owner.path, owner.workspaceId, this.#testVisibility)) return undefined
+      const workspace = await this.#ensureWorkspace(host, owner)
+      if (!workspace) return undefined
+      return (await this.#ensureMirror(host, summary, { workspace, anchor: this.#anchorFor(workspace) }))?.localSessionId
+    }
     const localWorkspace = await this.#ensureUngroupedWorkspace(host, summary.cwd ?? 'ungrouped')
     if (localWorkspace === undefined) return undefined
     return (await this.#ensureMirror(host, summary, {
@@ -946,7 +964,9 @@ export class RemoteMirrorService {
         content,
       )
       if (this.#detached(runtime)) throw new Error('remote mirror is no longer active')
-      if (!runtime.pendingUsers.includes(pending)) throw new Error('prompt was cancelled')
+      // The event stream can beat the HTTP acknowledgement. In that case
+      // the user message is already committed with the local request id.
+      if (!runtime.pendingUsers.includes(pending)) return
       const before = (runtime.session as unknown as { seq: number }).seq
       try {
         runtime.session.append('user/message', messageData(message) as never, { surfaceOp: 'append' } as never)
@@ -957,8 +977,9 @@ export class RemoteMirrorService {
         this.#ctx.logger.warn('dsh-remote-local: could not append accepted user message: %s', String(error))
       }
     } catch (error) {
-      runtime.lastError = error instanceof Error ? error.message : String(error)
       const index = runtime.pendingUsers.indexOf(pending)
+      if (index < 0 && !this.#detached(runtime)) return
+      runtime.lastError = error instanceof Error ? error.message : String(error)
       if (index >= 0) runtime.pendingUsers.splice(index, 1)
       this.#setRunning(runtime, false)
       throw error
@@ -1078,7 +1099,7 @@ export class RemoteMirrorService {
     if (workspace === undefined) throw new Error('mirrored workspace is not attached')
     await mkdir(record.anchor, { recursive: true })
     const localId = `session-${randomUUID()}`
-    const session = this.#sessions.create(localId as SessionId, {
+    const session = await this.#mirrorSessions.create(localId as SessionId, {
       meta: {
         cwd: record.anchor,
         ...requestedPreset === undefined ? {} : { agentPreset: requestedPreset },
@@ -1121,6 +1142,7 @@ export class RemoteMirrorService {
         }
       }
       await this.#archive(session.id)
+      await this.#mirrorSessions.release(session)
       throw error
     }
   }
@@ -1149,9 +1171,10 @@ export class RemoteMirrorService {
 
   /** Promote the first prompt of a native local draft into a fresh remote mirror. */
   async #promoteNativeDraft(
-    agent: { id: SessionId; session: Session },
+    agent: Pick<Agent, 'id' | 'session' | 'inbox'>,
     messages: readonly unknown[],
     target: WorkspaceRecord,
+    signal: AbortSignal,
   ): Promise<void> {
     if (target.remoteWorkspaceId === null || target.localWorkspaceId === undefined) throw new Error('mirrored workspace is unavailable')
     const promotionKey = String(agent.id)
@@ -1204,10 +1227,25 @@ export class RemoteMirrorService {
       Object.assign(runtime.agent.options, selection)
     }
     for (const message of messages) {
+      signal.throwIfAborted()
       const id = messageIdentityOf(message)
       if (id !== undefined && promotion.sentMessageIds.has(id)) continue
       await this.#sendPrompt(runtime, message, 'queue')
       if (id !== undefined) promotion.sentMessageIds.add(id)
+    }
+    // DSH 0.3 requeues a failed claim and takes only one next-turn item
+    // per step. Transfer any follow-ups before blocking the native loop and
+    // archiving its draft. A failed delivery must leave that item queued.
+    const inbox = agent.inbox
+    while (inbox) {
+      const queued = inbox.nextStep.find(isUserPromptMessage) ?? inbox.nextTurn.find(isUserPromptMessage)
+      if (!queued) break
+      signal.throwIfAborted()
+      if (!promotion.sentMessageIds.has(queued.id)) {
+        await this.#sendPrompt(runtime, queued, 'queue')
+        promotion.sentMessageIds.add(queued.id)
+      }
+      if (!inbox.remove(queued.id)) break
     }
     this.#promotions.delete(promotionKey)
     this.#queueOpenSession(record.localSessionId, promotionKey)
@@ -1511,7 +1549,8 @@ export class RemoteMirrorService {
     this.#ensureApprovalStream(host)
     await this.#reconcileTestHidden(host)
     const workspaces = await this.#hosts.workspaces(host.id)
-    const byPath = new Map<string, { workspace: Workspace; anchor: string }>()
+    const byId = new Map<string, MirrorTarget>()
+    const byPath = new Map<string, MirrorTarget>()
     const hiddenPaths = new Set<string>()
     for (const workspace of workspaces) {
       if (isTestHidden(workspace.path, workspace.workspaceId, this.#testVisibility)) {
@@ -1523,9 +1562,22 @@ export class RemoteMirrorService {
         hiddenPaths.add(workspace.path)
         continue
       }
-      byPath.set(workspace.path, { workspace: local, anchor: this.#anchorFor(local) })
+      const target = { workspace: local, anchor: this.#anchorFor(local) }
+      byId.set(workspace.workspaceId, target)
+      byPath.set(workspace.path, target)
     }
     const all = await this.#hosts.sessions(host.id, undefined, true)
+    // A busy or unreadable local log must not block unrelated sessions on
+    // this host. Keep its mapping intact and retry it on the next poll.
+    const syncOne = async (summary: RemoteSessionSummary, target: MirrorTarget, parentId?: string): Promise<void> => {
+      if (this.#disposed) return
+      try {
+        await this.#ensureMirror(host, summary, target, parentId)
+      } catch (error) {
+        this.#ctx.logger.warn('dsh-remote-local: could not sync session %s on %s: %s',
+          summary.sessionId, host.id, String(error))
+      }
+    }
     const subagents = new Set<string>()
     const children: RemoteSessionSummary[] = []
     for (const summary of all.sessions) {
@@ -1536,14 +1588,21 @@ export class RemoteMirrorService {
         continue
       }
       if (summary.cwd !== null && (hiddenPaths.has(summary.cwd) || isTestHidden(summary.cwd, '', this.#testVisibility))) continue
+      // cwd can be missing or point at a subdirectory. DSH requires a single
+      // workspace owner, including after cold restoration of a mirror.
+      if (summary.workspaceId !== null) {
+        const owner = byId.get(summary.workspaceId)
+        if (owner) await syncOne(summary, owner)
+        continue
+      }
       const target = summary.cwd === null ? undefined : byPath.get(summary.cwd)
       if (target !== undefined) {
-        await this.#ensureMirror(host, summary, target)
+        await syncOne(summary, target)
         continue
       }
       const ungrouped = await this.#ensureUngroupedWorkspace(host, summary.cwd ?? 'ungrouped')
       if (ungrouped !== undefined) {
-        await this.#ensureMirror(host, summary, { workspace: ungrouped.workspace, anchor: ungrouped.anchor })
+        await syncOne(summary, { workspace: ungrouped.workspace, anchor: ungrouped.anchor })
       }
     }
     // A mirrored parent transcript carries the remote `subagent/catalog` events,
@@ -1562,7 +1621,7 @@ export class RemoteMirrorService {
           deferred.push(summary)
           continue
         }
-        await this.#ensureMirror(host, summary, { anchor: parent.anchor }, parent.localSessionId)
+        await syncOne(summary, { anchor: parent.anchor }, parent.localSessionId)
       }
       if (deferred.length === pending.length) break
       pending = deferred
@@ -1591,6 +1650,9 @@ export class RemoteMirrorService {
         this.#registrations.delete(record.localSessionId)
       }
       await this.#archive(record.localSessionId as SessionId)
+      if (runtime) await this.#mirrorSessions.release(runtime.session)
+      this.#state.archivedChildren ??= {}
+      this.#state.archivedChildren[ref] = record
       delete this.#state.sessions[ref]
       changed = true
     }
@@ -1872,12 +1934,19 @@ export class RemoteMirrorService {
   ): Promise<MirrorRecord | undefined> {
     if (this.#anchorRemoved(host.id, target.anchor)) return undefined
     const ref = key(host.id, remote.sessionId)
+    const archived = this.#state.archivedChildren?.[ref]
+    if (archived && parentLocalId !== undefined && archived.parentSessionId === parentLocalId) {
+      await this.#workspaceRegistry.unarchiveSession(archived.localSessionId as SessionId)
+      this.#state.sessions[ref] = archived
+      delete this.#state.archivedChildren![ref]
+    }
     const existing = this.#state.sessions[ref]
     let reuse: Session | undefined
     if (existing !== undefined) {
       const live = this.#sessions.get(existing.localSessionId as SessionId)
       const runtime = this.#runtimes.get(existing.localSessionId)
-      if (live !== undefined && runtime !== undefined && (!runtime.stopped || !remote.live)) {
+      const caughtUp = !remote.live && (remote.eventCount ?? 0) <= existing.lastSeq
+      if (live !== undefined && runtime !== undefined && (!runtime.stopped || caughtUp)) {
         await this.#attach(target.workspace, live.id)
         if (this.#anchorRemoved(host.id, target.anchor) || this.#disposed) return undefined
         if (remote.live) {
@@ -1899,7 +1968,7 @@ export class RemoteMirrorService {
         await registration()
         this.#registrations.delete(existing.localSessionId)
       }
-      if (live !== undefined) reuse = live
+      reuse = live ?? await this.#mirrorSessions.restore(existing.localSessionId as SessionId)
     }
 
     const snapshot = await this.#hosts.snapshot(host.id, remote.sessionId, this.#config.mirrorMaxEvents)
@@ -1910,31 +1979,25 @@ export class RemoteMirrorService {
     // from the first complete turn in that tail instead of refusing the mirror
     // entirely; older remote history stays available in the remote UI.
     let seedEvents = snapshot.events
-    let seedEndSeq = seedEvents.at(-1)?.seq
+    let turnOffset: number | null = 0
     if (snapshot.truncated && (seedEvents[0]?.seq ?? 0) > 0) {
       const firstTurn = seedEvents.findIndex(event => event.type === 'turn/start')
-      if (firstTurn > 0) {
-        let lastEnd = -1
-        for (let index = seedEvents.length - 1; index >= firstTurn; index -= 1) {
-          if (seedEvents[index]?.type === 'turn/end') { lastEnd = index; break }
-        }
-        seedEvents = lastEnd >= firstTurn ? seedEvents.slice(firstTurn, lastEnd + 1) : seedEvents.slice(firstTurn)
-        seedEndSeq = seedEvents.at(-1)?.seq
-      }
+      seedEvents = firstTurn < 0 ? [] : seedEvents.slice(firstTurn)
+      const turn = (seedEvents[0]?.data as { turn?: number } | undefined)?.turn
+      turnOffset = turn === undefined ? null : turn - 1
     }
     const filtered = seedEvents.filter(event => !isMirrorNoise(event))
     // A subagent address is authorized by the descriptor in the child log. A
     // window that lost it (over-cap child, or a trim that cut the prefix)
     // cannot answer a subagent history read, so leave that child unmirrored
     // instead of publishing a Session the client would reject.
-    if (parentLocalId !== undefined && !filtered.some(event => event.type === 'subagent/descriptor')) {
+    if (reuse === undefined && parentLocalId !== undefined && !filtered.some(event => event.type === 'subagent/descriptor')) {
       this.#ctx.logger.warn(
         'dsh-remote-local: subagent %s has no descriptor in its mirror window; skipping its local mirror',
         remote.sessionId,
       )
       return undefined
     }
-    const seqMap = new Map(filtered.map((event, index) => [event.seq, index]))
     let latestTurn = 0
     for (const event of filtered) {
       if (event.type !== 'turn/start') continue
@@ -1942,18 +2005,13 @@ export class RemoteMirrorService {
       if (typeof turn === 'number') latestTurn = Math.max(latestTurn, turn)
     }
     const remoteToLocalSeq = new Map<number, number>()
-    for (const [index, event] of filtered.entries()) remoteToLocalSeq.set(event.seq, index)
 
     if (reuse !== undefined) {
       const localEvents = reuse.snapshotEvents()
-      for (let index = 0; index < Math.min(localEvents.length, filtered.length); index += 1) {
-        const localEvent = localEvents[index]
-        const remoteEvent = filtered[index]
-        if (localEvent !== undefined && remoteEvent !== undefined) {
-          remoteToLocalSeq.set(remoteEvent.seq, localEvent.seq)
-        }
-      }
       const record = existing as MirrorRecord
+      const boundary = lastTurnBoundary(localEvents)
+      latestTurn = (boundary?.data.turn ?? 0) + (record.turnOffset ?? 0)
+      restoreReferences(remoteToLocalSeq, localEvents, snapshot.events, record.lastSeq, record.turnOffset ?? 0)
       await this.#attach(target.workspace, reuse.id)
       if (this.#anchorRemoved(host.id, anchor) || this.#disposed) return undefined
       await this.#mountRuntime(record, reuse, snapshot, remoteToLocalSeq, latestTurn, false)
@@ -1979,9 +2037,15 @@ export class RemoteMirrorService {
       ?? (parentLocalId === undefined ? `session-${randomUUID()}` : remote.sessionId)
     let session: Session
     try {
-      const seed = filtered.map((event, index) => toSeedEvent(event, index, seqMap))
+      const seed: SessionEvent[] = []
+      for (const event of filtered) {
+        const mapped = remapRemoteEvent(event, remoteToLocalSeq, turnOffset ?? 0, () => seed)
+        if (!mapped) continue
+        remoteToLocalSeq.set(event.seq, seed.length)
+        seed.push({ ...mapped, seq: seed.length } as unknown as SessionEvent)
+      }
       const remoteCreatedAt = Date.parse(remote.createdAt)
-      session = this.#sessions.create(localId as SessionId, {
+      session = await this.#mirrorSessions.create(localId as SessionId, {
         ...seed.length === 0 ? {} : { seed },
         meta: {
           cwd: anchor,
@@ -2010,7 +2074,8 @@ export class RemoteMirrorService {
           remoteWorkspaceId: remote.workspaceId,
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
-          lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
+          lastSeq: snapshot.cursor,
+          turnOffset,
           updatedAt: new Date().toISOString(),
         }
       : {
@@ -2018,7 +2083,8 @@ export class RemoteMirrorService {
           remoteWorkspaceId: remote.workspaceId,
           anchor,
           ...parentLocalId === undefined ? {} : { parentSessionId: parentLocalId },
-          lastSeq: (seedEndSeq ?? snapshot.cursor - 1) + 1,
+          lastSeq: snapshot.cursor,
+          turnOffset,
           updatedAt: new Date().toISOString(),
         }
     this.#state.sessions[ref] = record
@@ -2043,6 +2109,7 @@ export class RemoteMirrorService {
     latestTurn: number,
     live: boolean,
   ): Promise<void> {
+    const boundary = lastTurnBoundary(session.snapshotEvents())
     const runtime = {
       record,
       agent: null as unknown as MirrorAgent,
@@ -2055,10 +2122,12 @@ export class RemoteMirrorService {
       assistantAttempt: undefined,
       durableAssistantSteps: new Set(),
       latestTurn,
+      repairedTail: boundary?.type === 'turn/end' && boundary.data.reason?.kind === 'interrupted',
+      stepOffset: 0,
       awaitingTurn: null,
       awaitingStarted: false,
       applyingRemote: false,
-      running: false,
+      running: boundary?.type === 'turn/start',
       stopped: false,
       lastError: null,
       pendingUsers: [],
@@ -2167,6 +2236,12 @@ export class RemoteMirrorService {
         String(first ?? snapshot.cursor),
         this.#config.mirrorMaxEvents,
       )
+      // Skip the partial turn before the first intact boundary, even if
+      // that boundary is in a later poll or on the live stream.
+      this.#closeAbandonedTurn(runtime)
+      runtime.record.turnOffset = null
+      runtime.pendingAssistantEnds.clear()
+      runtime.assistantAttempt = undefined
       runtime.record.lastSeq = first ?? snapshot.cursor
     }
     for (const event of snapshot.events) {
@@ -2185,23 +2260,20 @@ export class RemoteMirrorService {
    * every later prompt in its local inbox, and never follows the remote again.
    */
   #closeAbandonedTurn(runtime: MirrorRuntime): void {
-    const projections = this.#ctx.get('sessionProjections') as unknown as {
-      stateOf?: (session: Session, key: string) => unknown
-    } | undefined
-    const boundary = projections?.stateOf?.(runtime.session, 'turnBoundary') as
-      | { openTurnStartSeq?: unknown }
-      | undefined
-    const event = abandonedTurnEnd(boundary, runtime.latestTurn)
-    if (event === undefined) return
-    try {
-      runtime.session.append('turn/end', event as never)
-    } catch (error) {
-      this.#ctx.logger.warn(
-        'dsh-remote-local: could not close the abandoned turn of %s: %s',
-        runtime.record.remoteSessionId,
-        String(error),
-      )
+    const events = runtime.session.snapshotEvents()
+    const boundary = lastTurnBoundary(events)
+    if (boundary?.type !== 'turn/start') return
+    const end = abandonedTurnEnd({ openTurnStartSeq: boundary.seq }, boundary.data.turn)
+    // Close outstanding tool calls and the open step before the turn. V4
+    // checks all three relationships when it reopens the persisted log.
+    for (const closer of interruptedTurnClosers(events.slice(boundary.seq))) {
+      if (closer.type === 'turn/end') runtime.session.append('turn/end', end as never)
+      else if (closer.type === 'step/end') runtime.session.append('step/end', closer.data)
+      else if (closer.type === 'tool/result') runtime.session.append('tool/result', closer.data, {
+        surfaceOp: 'append', sourceEventSeqs: closer.sourceEventSeqs,
+      } as never)
     }
+    runtime.repairedTail = true
     this.#setRunning(runtime, false)
   }
 
@@ -2248,12 +2320,42 @@ export class RemoteMirrorService {
   }
 
   #appendEvent(runtime: MirrorRuntime, event: RemoteSessionEvent): void {
+    if (runtime.record.turnOffset === null) {
+      if (event.type !== 'turn/start') return
+      const previous = lastTurnBoundary(runtime.session.snapshotEvents())
+      runtime.record.turnOffset = (event.data as { turn: number }).turn - (previous?.data.turn ?? 0) - 1
+    }
+    if (event.type === 'turn/start') {
+      runtime.repairedTail = false
+      runtime.stepOffset = 0
+    } else if (runtime.repairedTail) {
+      // Opening a V4 writer closes interrupted turns, including outstanding
+      // calls. Never append their late results or close that turn again.
+      // Resume an arriving answer or the next step as a fresh local turn.
+      if (event.type === 'turn/end') {
+        runtime.repairedTail = false
+        this.#setRunning(runtime, false)
+        return
+      }
+      if (event.type === 'step/start' || event.type === 'assistant/message') {
+        const { turn, step } = event.data as { turn: number; step: number }
+        const next = (lastTurnBoundary(runtime.session.snapshotEvents())?.data.turn ?? 0) + 1
+        runtime.session.append('turn/start', { turn: next })
+        if (event.type !== 'step/start') runtime.session.append('step/start', { turn: next, step: 1 })
+        runtime.record.turnOffset = turn - next
+        runtime.stepOffset = step - 1
+        runtime.repairedTail = false
+        this.#setRunning(runtime, true)
+      } else if (event.type !== 'user/message' && !event.type.startsWith('session/')) return
+    }
     const before = (runtime.session as unknown as { seq: number }).seq
     runtime.applyingRemote = true
     let mappedSeq: number | undefined
     try {
       if (!isMirrorNoise(event)) {
-        mappedSeq = appendRemoteEvent(runtime.session, remapRemoteEvent(event, runtime.remoteToLocalSeq), runtime)
+        const mapped = remapRemoteEvent(event, runtime.remoteToLocalSeq, runtime.record.turnOffset ?? 0,
+          () => runtime.session.snapshotEvents(), runtime.stepOffset)
+        if (mapped) mappedSeq = appendRemoteEvent(runtime.session, mapped, runtime)
       }
     } finally {
       runtime.applyingRemote = false
@@ -2378,7 +2480,14 @@ export class RemoteMirrorService {
   #emitAssistant(runtime: MirrorRuntime, frame: RemoteAssistantFrame): void {
     try {
       const emit = this.#ctx.emit as unknown as (name: string, payload: unknown) => void
-      emit.call(this.#ctx, 'agent/assistant-stream', { agent: runtime.agent, frame })
+      const offset = runtime.record.turnOffset
+      if (offset === null) return
+      const local = {
+        ...frame,
+        ...offset && frame.turn !== undefined ? { turn: frame.turn - offset } : {},
+        ...runtime.stepOffset && frame.step !== undefined ? { step: frame.step - runtime.stepOffset } : {},
+      }
+      emit.call(this.#ctx, 'agent/assistant-stream', { agent: runtime.agent, frame: local })
     } catch (error) {
       this.#ctx.logger.warn(
         'dsh-remote-local: local assistant frame %s failed: %s',
@@ -2550,6 +2659,7 @@ export class RemoteMirrorService {
         this.#state = {
           version: MIRROR_VERSION,
           sessions: parsed.sessions,
+          archivedChildren: parsed.archivedChildren,
           workspaces: parsed.workspaces,
           testHidden: Array.isArray(parsed.testHidden) ? parsed.testHidden : [],
         }
@@ -2579,44 +2689,6 @@ export class RemoteMirrorService {
   }
 }
 
-function remapRemoteEvent(
-  event: RemoteSessionEvent,
-  remoteToLocal: ReadonlyMap<number, number>,
-): RemoteSessionEvent {
-  // Remote replacement ranges are defined in the remote log's sequence space.
-  // A mirror can omit events (prefix trimming, local-only optimistic messages,
-  // non-surface events), so replaying the original replacement can target a
-  // node that is no longer the current local surface. Append the replacement as
-  // a fresh surface event instead of risking the whole history projection.
-  const hadReplacement = typeof event.surfaceOp === 'object'
-  const sourceEventSeqs = hadReplacement
-    ? undefined
-    : event.sourceEventSeqs
-      ?.map(seq => remoteToLocal.get(seq))
-      .filter((seq): seq is number => seq !== undefined)
-  return {
-    ...event,
-    ...sourceEventSeqs === undefined || sourceEventSeqs.length === 0 ? {} : { sourceEventSeqs },
-    ...hadReplacement ? { surfaceOp: 'append' as const } : event.surfaceOp === undefined ? {} : { surfaceOp: event.surfaceOp },
-  } as RemoteSessionEvent
-}
-
-function isMirrorNoise(event: RemoteSessionEvent): boolean {
-  // Inbox splices are projections of remote pending input, and compaction
-  // events describe the remote context window, not the conversation. Neither
-  // has a local counterpart.
-  if (event.type === 'agent/inbox/spliced' || event.type.startsWith('compaction/')) return true
-  // Remote DSH injects context as user/message events with non-human sources
-  // (compaction checkpoint, instructions, runtime context, skill catalog).
-  // Replaying those into the local transcript corrupts its prompts and can
-  // stall the mirror on a large synthetic message.
-  if (event.type === 'user/message') {
-    const source = (event.data as { source?: { kind?: unknown } }).source
-    return source?.kind !== 'user'
-  }
-  return false
-}
-
 function appendRemoteEvent(
   session: Session,
   event: RemoteSessionEvent,
@@ -2626,10 +2698,13 @@ function appendRemoteEvent(
   // optimistic message instead so the client settles its pending submission,
   // and keep the remote event's position in the turn.
   if (event.type === 'user/message' && runtime.pendingUsers.length > 0) {
-    const source = (event.data as { source?: { kind?: unknown } }).source
-    if (source?.kind === 'user') {
-      const pending = runtime.pendingUsers.shift()
-      if (pending !== undefined && pending.localSeq >= 0) return pending.localSeq
+    const text = contentText(event.data)
+    const index = runtime.pendingUsers.findIndex(item => contentText(item.message) === text)
+    if (index >= 0) {
+      const pending = runtime.pendingUsers.splice(index, 1)[0]!
+      if (pending.localSeq >= 0) return pending.localSeq
+      session.append('user/message', messageData(pending.message) as never, { surfaceOp: 'append' } as never)
+      return session.seq - 1
     }
   }
   const append = session.append.bind(session) as (...args: unknown[]) => unknown
@@ -2654,28 +2729,6 @@ function messageData(message: unknown): unknown {
     content: Array.isArray(record.content) ? record.content : [],
     source: record.source ?? { kind: 'user' },
   }
-}
-
-function toSeedEvent(event: RemoteSessionEvent, seq: number, map: ReadonlyMap<number, number>): SessionEvent {
-  // A seeded tail may start in the middle of a replacement chain. Replaying a
-  // remote replacement can then target a node that was dropped with the prefix
-  // and poison the whole local surface projection. Seed every result as its own
-  // surface append instead.
-  const hadReplacement = typeof event.surfaceOp === 'object'
-  const surfaceOp = event.surfaceOp === undefined || hadReplacement ? (hadReplacement ? 'append' : undefined) : event.surfaceOp
-  const sourceEventSeqs = hadReplacement
-    ? undefined
-    : event.sourceEventSeqs
-      ?.map(source => map.get(source))
-      .filter((source): source is number => source !== undefined)
-  return {
-    seq,
-    type: event.type,
-    time: event.time,
-    data: event.data,
-    ...surfaceOp === undefined ? {} : { surfaceOp },
-    ...sourceEventSeqs === undefined || sourceEventSeqs.length === 0 ? {} : { sourceEventSeqs },
-  } as unknown as SessionEvent
 }
 
 function modelOptions(events: readonly RemoteSessionEvent[]): MirrorAgent['options'] {

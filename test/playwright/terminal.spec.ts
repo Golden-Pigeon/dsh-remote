@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { appAvailable, startE2EHost, type E2EHost } from './dsh-fixture.ts'
+import { appAvailable, newAlphaSession, startE2EHost, type E2EHost } from './dsh-fixture.ts'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -18,21 +18,19 @@ test.describe('mirrored terminal', () => {
     await page.getByRole('button', { name: 'Continue' }).click({ timeout: 5_000 }).catch(() => {})
     await page.getByRole('button', { name: 'Open sidebar' }).click({ timeout: 5_000 }).catch(() => {})
 
-    const workspace = page.getByRole('treeitem', { name: /Playwright Remote · Alpha/ })
-    await expect(workspace).toBeVisible({ timeout: 30_000 })
-    await workspace.hover()
-    await page.getByRole('button', { name: /New session in / }).click()
+    await newAlphaSession(page)
     await expect(page.locator('button').filter({ hasText: /^(Standard|PTC|Minimal|Creator) mode$/ })).toBeVisible({ timeout: 20_000 })
 
     const input = page.locator('textarea, [contenteditable="true"]').first()
     await expect(input).toBeVisible({ timeout: 10_000 })
-    await input.click()
-    await page.keyboard.press('Control+Backquote')
-    const terminalTab = page.getByRole('tab', { name: 'Terminal' }).first()
-    await expect(terminalTab).toBeVisible({ timeout: 10_000 })
-    // The right sidebar can still be animating; dispatch the tab click directly.
-    await terminalTab.evaluate(element => (element as HTMLElement).click())
-    await page.waitForTimeout(2_000)
+    // Opening a session can remount the right sidebar. Retry opening the
+    // panel if it closes during that transition, without creating a second PTY.
+    const openSidebar = page.getByRole('button', { name: 'Open right sidebar' })
+    const newTerminal = page.getByRole('button', { name: /^New terminal/ })
+    await expect(async () => {
+      if (await openSidebar.isVisible()) await openSidebar.click({ timeout: 2_000 })
+      await newTerminal.click({ timeout: 2_000 })
+    }).toPass({ timeout: 15_000 })
     await expect.poll(() => host.fake.terminalCreates.length, { timeout: 20_000 }).toBe(1)
     expect(host.fake.terminalCreates[0]?.shellPath).toBe('/bin/zsh')
 

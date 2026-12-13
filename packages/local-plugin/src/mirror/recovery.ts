@@ -4,6 +4,17 @@
  * @module dsh-remote-local/mirror/recovery
  */
 
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+
+/** Find the local boundary even when restore appended a resume marker. */
+export function lastTurnBoundary(events: readonly SessionEvent[]) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'turn/start' || event?.type === 'turn/end') return event
+  }
+  return undefined
+}
+
 /** The subset of the local `turnBoundary` projection used by recovery. */
 export interface AbandonedTurnBoundary {
   readonly openTurnStartSeq?: unknown

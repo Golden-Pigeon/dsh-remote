@@ -1,19 +1,21 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { chromium, type Browser, type Page } from '@playwright/test'
-import { startFakeHost, type FakeRemoteHost } from '@dsh-remote/testkit'
+import { chromium, expect, type Browser, type Page } from '@playwright/test'
+import { createFixtures, startFakeHost, type FakeRemoteHost, type Fixtures } from '@dsh-remote/testkit'
 
 const ROOT = resolve(import.meta.dirname, '../..')
-export const APP = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+export const APP = process.env.DSH_REMOTE_E2E_BIN ?? '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 export const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 export const FAKE_SSH = join(ROOT, 'test/playwright/fake-ssh.mjs')
-const DSH_VERSION = process.env.DSH_REMOTE_E2E_DSH_VERSION ?? '0.2.2-rc.5'
+export const DSH_VERSION = process.env.DSH_REMOTE_E2E_DSH_VERSION ?? '0.3.0-rc.1'
 const LOCAL_PLUGIN = JSON.parse(readFileSync(join(ROOT, 'packages/local-plugin/package.json'), 'utf8')) as { version: string }
 export const PLUGIN_TARBALL = join(ROOT, `packages/local-plugin/dsh-remote-local-plugin-${LOCAL_PLUGIN.version}.tgz`)
 
 export interface E2EHostOptions {
+  readonly fixtures?: Fixtures
+  readonly mirrorMaxEvents?: number
   /** Queue fake remote state before the local DSH host starts (e.g. approvals). */
   readonly beforeStart?: (fake: FakeRemoteHost) => void
   /** Prepare the isolated DSH home before the tested plugin is installed (e.g. install an older release). */
@@ -32,7 +34,7 @@ export interface E2EHost {
   readonly logPath: string
   readonly browser: Browser
   readonly page: Page
-  readonly restart: () => Promise<string>
+  readonly restart: (whileStopped?: () => void) => Promise<string>
   readonly close: () => Promise<void>
 }
 
@@ -80,7 +82,8 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
   }
   options.prepareHome?.(home)
   const token = 'playwright-token-0123456789'
-  const started = await startFakeHost({ hostId: 'playwright-host', token })
+  const fixtures = options.fixtures ?? createFixtures('playwright-host')
+  const started = await startFakeHost({ hostId: 'playwright-host', token, fixtures })
   const fake = started.host
   options.beforeStart?.(fake)
   const now = new Date().toISOString()
@@ -97,17 +100,13 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
     dshVersion: DSH_VERSION,
     url: `http://127.0.0.1:${started.port}`,
   }))
-  chmodSync(FAKE_SSH, 0o755)
   installPlugin('web', options.pluginSpec ?? PLUGIN_TARBALL, home)
-  installPlugin('web', `@deepseek-ai/dsh-workspace@${DSH_VERSION}`, home)
-  installPlugin('web', `@deepseek-ai/dsh-api-terminal-controller@${DSH_VERSION}`, home)
-  execFileSync('pnpm', ['add', join(ROOT, 'packages/terminal-controller')], {
-    cwd: join(home, 'profiles', 'web'),
-    env: { ...process.env, DSH_HOME: home },
-    stdio: 'pipe',
-    timeout: 180_000,
-  })
   mkdirSync(join(home, 'remote'), { recursive: true })
+  // Retain the test profile and logs. Include workspaces added during the test.
+  const hideWorkspaces = () => writeFileSync(join(home, 'remote', 'test-visibility.json'), JSON.stringify({
+    hiddenWorkspaceIds: fixtures.workspaces.map(workspace => workspace.workspaceId),
+    hiddenPaths: fixtures.sessions.flatMap(session => session.workspaceId === null && session.cwd ? [session.cwd] : []),
+  }))
   writeFileSync(join(home, 'remote', 'hosts.json'), JSON.stringify({
     version: 1,
     hosts: [{
@@ -127,6 +126,7 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
     '  config:',
     `    sshBinary: ${JSON.stringify(FAKE_SSH)}`,
     '    autoProvision: false',
+    ...options.mirrorMaxEvents === undefined ? [] : [`    mirrorMaxEvents: ${options.mirrorMaxEvents}`],
     '- id: llm-deepseek',
     '  config:',
     '    models:',
@@ -137,7 +137,6 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
     '',
   ].join('\n'))
   const logPath = join(home, 'host.log')
-  const logStream = createWriteStream(logPath)
   const startHost = (): ChildProcess => {
     const spawned = spawn(APP, ['--profile', 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'], {
       cwd: home,
@@ -151,8 +150,10 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    spawned.stdout?.pipe(logStream)
-    spawned.stderr?.pipe(logStream)
+    const logStream = createWriteStream(logPath, { flags: 'a' })
+    spawned.stdout?.pipe(logStream, { end: false })
+    spawned.once('close', () => logStream.end())
+    spawned.stderr?.pipe(logStream, { end: false })
     return spawned
   }
   let child = startHost()
@@ -170,7 +171,7 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
       logPath,
       browser,
       page,
-      async restart() {
+      async restart(whileStopped) {
         const previous = child
         previous.kill('SIGTERM')
         await new Promise(resolveExit => {
@@ -178,10 +179,12 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
           previous.once('exit', resolveExit)
           setTimeout(resolveExit, 3_000)
         })
+        whileStopped?.()
         child = startHost()
         return waitForUrl(child)
       },
       async close() {
+        hideWorkspaces()
         await browser?.close()
         child.kill('SIGTERM')
         await fake.stop()
@@ -190,15 +193,26 @@ export async function startE2EHost(options: E2EHostOptions = {}): Promise<E2EHos
           child.once('exit', resolveClose)
           setTimeout(resolveClose, 2_000)
         })
-        rmSync(home, { recursive: true, force: true })
       },
     }
   } catch (error) {
+    hideWorkspaces()
     await browser?.close().catch(() => {})
     child.kill('SIGKILL')
     await fake.stop().catch(() => {})
     throw error
   }
+}
+
+// The sidebar can reorder rows as remote workspaces arrive. Hover the
+// target again if the row moves before its action becomes clickable.
+export async function newAlphaSession(page: Page): Promise<void> {
+  const workspace = page.getByRole('treeitem', { name: /Playwright Remote · Alpha/ })
+  await expect(workspace).toBeVisible({ timeout: 30_000 })
+  await expect(async () => {
+    await workspace.hover({ timeout: 2_000 })
+    await page.getByRole('button', { name: /New session in .*Alpha/ }).click({ timeout: 2_000 })
+  }).toPass({ timeout: 15_000 })
 }
 
 export function appAvailable(): boolean {

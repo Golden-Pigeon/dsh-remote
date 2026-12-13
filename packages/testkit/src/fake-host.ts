@@ -37,7 +37,7 @@ import {
   type SessionSnapshot,
   type SessionStreamFrame,
 } from '@dsh-remote/protocol'
-import { createFixtures, summarize, type FakeSession, type Fixtures } from './fixtures.ts'
+import { createFixtures, fakeTurn, summarize, type FakeSession, type Fixtures } from './fixtures.ts'
 
 /** Options accepted by the fake host. */
 export interface FakeHostOptions {
@@ -306,11 +306,8 @@ export class FakeRemoteHost {
               ...typeof record.reasoningEffort === 'string' ? { reasoningEffort: record.reasoningEffort } : {},
               ...record.content === undefined ? {} : { content: record.content },
             })
-            const time = Date.now()
-            const userSeq = session.events.length
-            session.events.push({ seq: userSeq, type: 'user/message', time, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: record.text }], id: `msg-${userSeq}` } })
-            const assistantSeq = session.events.length
-            session.events.push({ seq: assistantSeq, type: 'assistant/message', time: time + 1, data: { message: { role: 'assistant', content: [{ type: 'text', text: `echo: ${record.text}` }] } } })
+            const turn = 1 + session.events.filter(event => event.type === 'turn/start').length
+            session.events.push(...fakeTurn(session.events.length, Date.now(), turn, record.text, `echo: ${record.text}`))
             sendJson(res, { accepted: true })
             return
           }

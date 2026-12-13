@@ -6,5 +6,5 @@
 
 export { FakeRemoteHost, startFakeHost } from './fake-host.ts'
 export type { FakeHostAddress, FakeHostOptions, FakeRequest } from './fake-host.ts'
-export { createFixtures, summarize } from './fixtures.ts'
+export { createFixtures, fakeTurn, summarize } from './fixtures.ts'
 export type { FakeSession, FakeWorkspace, Fixtures } from './fixtures.ts'

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.24
+
+- Support DSH `0.3.0-rc.1` alongside the `0.2.2` line. On Desktop, use
+  **Install → Enable now** to load the plugin without restarting DSH.
+  Main sessions and subagents are mirrored. DSH 0.3 side conversations
+  remain on the remote host ([#43](https://github.com/Golden-Pigeon/dsh-remote/pull/43)).
+- Reopen mirrored histories after a plugin reload or interrupted turn.
+  Preserve valid message references when a remote log is truncated, and
+  resume syncing subagents that temporarily disappear from the remote list.
+- Keep queued prompts in order during session creation and avoid reporting
+  a successful send as cancelled when the stream beats the HTTP response.
+- Use DSH's native terminal controller and handle PTY stream resets during
+  teardown ([733efea](https://github.com/Golden-Pigeon/dsh-remote/commit/733efeaac09eba398c9772bfd510c4d8ee2873e7)).
+- Bundle remote agent `0.2.15`. The installer checks Node.js compatibility
+  with the DSH runtime it will launch. DSH 0.3 requires Node.js
+  `^24.22.3 || >=26.13.1`.
+
 ## 0.8.23
 
 - Give mirrored Sessions a remote-only model catalog: the composer lists only

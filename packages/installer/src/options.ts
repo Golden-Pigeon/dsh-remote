@@ -46,6 +46,17 @@ export class UsageError extends Error {
   }
 }
 
+// DSH 0.3 ships different Node engine constraints from the 0.2 line.
+export function remoteNodeTarget(dshVersion: string) {
+  return /^v?0\.2\./u.test(dshVersion)
+    ? { version: '22.19.0', range: '>=22.19.0', predicate: 'major > 22 || (major === 22 && minor >= 19)' }
+    : {
+        version: '24.22.3',
+        range: '^24.22.3 || >=26.13.1',
+        predicate: '(major === 24 && atLeast(22, 3)) || major > 26 || (major === 26 && atLeast(13, 1))',
+      }
+}
+
 /** Parse `process.argv.slice(2)`. */
 export function parseArgs(argv: readonly string[]): InstallerOptions {
   let command: Command = 'install'
@@ -57,7 +68,7 @@ export function parseArgs(argv: readonly string[]): InstallerOptions {
   let dshHome = '$HOME/.dsh'
   let dshVersion = '0.2.2-rc.2'
   let pnpmVersion = '11.21.0'
-  let nodeVersion = '22.19.0'
+  let nodeVersion: string | undefined
   let autoInstallNode = true
   let start: StartMode = 'systemd'
   let agentTarball: string | undefined
@@ -173,7 +184,7 @@ export function parseArgs(argv: readonly string[]): InstallerOptions {
     dshHome,
     dshVersion,
     pnpmVersion,
-    nodeVersion,
+    nodeVersion: nodeVersion ?? remoteNodeTarget(dshVersion).version,
     autoInstallNode,
     start,
     agentTarball,
@@ -269,7 +280,7 @@ Options:
   --dsh-home               Remote DSH home (default: $HOME/.dsh)
   --dsh-version            @deepseek-ai/dsh version (default: 0.2.2-rc.2)
   --pnpm-version           pnpm version installed into --install-dir (default: 11.21.0)
-  --node-version           Node.js version to install when none is usable (default: 22.19.0)
+  --node-version           Node.js version to install when none is usable (default: selected by DSH version)
   --no-auto-install-node   Fail instead of downloading Node.js
   --start                  systemd | nohup | none (default: systemd)
   --no-start               Same as --start none
@@ -283,7 +294,7 @@ Options:
   --dry-run                Print the bootstrap script (same as plan)
   -h, --help               Show this help
 
-The remote host needs Node.js 22.19+ and npm. The installer installs pnpm and
+The remote host needs npm and Node.js compatible with the selected DSH version. The installer installs pnpm and
 DSH into --install-dir when they are not already available, adds
 dsh-remote-agent to the chosen profile, and starts \`dsh web\` on 127.0.0.1.
 

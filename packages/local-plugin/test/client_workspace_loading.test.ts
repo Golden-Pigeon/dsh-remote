@@ -23,7 +23,7 @@ async function panel(surfaces: Record<string, unknown>) {
   return component
 }
 
-async function harness(options: { holdCopy?: boolean } = {}) {
+async function harness(options: { holdCopy?: boolean; olderAgentCapabilities?: string[] } = {}) {
   const focus: Array<() => void> = []
   const intervals: Array<() => void> = []
   const component = await panel({
@@ -45,6 +45,8 @@ async function harness(options: { holdCopy?: boolean } = {}) {
     label: 'Fixture host',
     sshTarget: 'example-host',
     phase: 'connected',
+    agentOutdated: options.olderAgentCapabilities !== undefined,
+    hostInfo: options.olderAgentCapabilities && { capabilities: options.olderAgentCapabilities },
     dshUpdate: null,
     retry: null,
     detail: null,
@@ -113,6 +115,9 @@ async function harness(options: { holdCopy?: boolean } = {}) {
       })
     },
     hostCardSummary: () => renderer.root.findAll(node => node.props.className === 'dshr-host-summary')[0],
+    agentNotices: () => renderer.root.findAllByType('p')
+      .filter(node => node.props.className?.includes('dshr-agent-outdated'))
+      .map(node => node.children.join('')),
     hostCardBodyCount: () => renderer.root.findAll(node => node.props.className === 'dshr-host-body').length,
     hasButton: (label: string) => renderer.root.findAllByType('button')
       .some(button => button.children.includes(label)),
@@ -168,6 +173,19 @@ async function harness(options: { holdCopy?: boolean } = {}) {
 }
 
 describe('workspace loading in the real React panel', () => {
+  it('distinguishes an older working agent from one without file watching', async () => {
+    for (const [capabilities, notices] of [
+      [undefined, []],
+      [['file.watch', 'terminal'], ['settings.agentOutdated']],
+      [['terminal'], ['settings.agentMissingWatch']],
+    ] as const) {
+      const test = await harness(capabilities && { olderAgentCapabilities: [...capabilities] })
+      try {
+        assert.deepEqual(test.agentNotices(), notices)
+      } finally { await test.dispose() }
+    }
+  })
+
   it('suggests concrete SSH config aliases below the focused input while accepting free-form commands', async () => {
     const test = await harness()
     try {

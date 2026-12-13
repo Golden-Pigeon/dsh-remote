@@ -51,7 +51,14 @@ The mirror fixture uses real Cordis contexts and scope disposal with in-memory r
 
 The client tests render the built Settings component with React's test renderer. They keep a workspace request pending while host polling rerenders the component, then exercise completion, failure, reopening the host, and creating a workspace while an older listing is pending. A request limit makes a reintroduced render loop fail instead of hanging the suite.
 
-CI retains the frozen rc.2 development baseline and runs a second job with all installed DSH dependencies and peers pinned to rc.3. Neither job installs into a user's DSH profile or calls a model provider. Changes to the mirror's Agent interface must pass both targets.
+CI uses the frozen `0.2.2-rc.2` baseline plus `0.2.2-rc.5` and `0.3.0-rc.1` dependency overrides.
+The 0.3 job runs with Node.js 24.22.3 and Cordis 4.2. The mirror store checks cover seed flush,
+publication, shutdown, failed registration and exclusive writer ownership.
+
+On macOS with Chrome installed, run `pnpm test:e2e` to test the built plugin against the Desktop
+app’s Web CLI in isolated profiles. The default target is `0.3.0-rc.1`. To test another version,
+set both `DSH_REMOTE_E2E_BIN` and `DSH_REMOTE_E2E_DSH_VERSION`. These tests use a fake SSH
+transport and agent. They retain their local profiles and hide test workspaces at teardown.
 
 ### Local workspace removal regressions
 

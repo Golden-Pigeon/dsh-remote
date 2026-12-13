@@ -4,18 +4,16 @@ Remote development that appears as ordinary local sessions.
 
 ## Supported environment
 
-This plugin targets the official **DSH Desktop** application. Supported versions:
+The plugin supports the official [DSH 0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)
+runtime and the 0.2.2 line. CI covers `0.2.2-rc.2`, `0.2.2-rc.5` and `0.3.0-rc.1`.
+The 0.3 UI tests use the Web interface served by the Desktop app's CLI.
 
-- [DSH Desktop](https://github.com/deepseek-ai/deepseek-harness) [`0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5)
-- Plugin [`0.8.23`](https://www.npmjs.com/package/dsh-remote-local-plugin)
-- Remote DSH [`0.2.2-rc.5`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) (tested; new installs follow the local DSH version)
-- Remote [Node.js `22.19+`](https://nodejs.org/en/download) on Linux/macOS
-
-Other DSH GUI plugins, forks, modified clients, and DSH versions outside the tested matrix
-(`0.2.2-rc.2`, `0.2.2-rc.5`) have not been tested. The desktop client and the remote runtime are
-tested on `0.2.2-rc.5`; CI also builds and tests the `0.2.2-rc.2` floor. New remote installs follow
-the local DSH runtime version by default. Pin `remoteDshVersion` to override it. The package
-dependency range is permissive for installation only; it is not a support guarantee.
+- [Plugin `0.8.24`](https://www.npmjs.com/package/dsh-remote-local-plugin) includes remote agent `0.2.15`.
+- New remote installs follow the local DSH runtime unless you set `remoteDshVersion`.
+  Use **Reinstall** to update the agent on an existing host.
+- Linux and macOS hosts need Node.js `^24.22.3 || >=26.13.1` for DSH 0.3 or `>=22.19.0`
+  for 0.2. Leave `remoteNodeVersion` empty for automatic selection.
+- The mirror supports main sessions and subagents. DSH 0.3 side conversations are omitted.
 
 ## What it does
 
@@ -44,34 +42,36 @@ dependency range is permissive for installation only; it is not a support guaran
 
 ### From the DSH plugin page
 
-After the npm package is published, use **Plugins → Add plugin** and enter:
+Open **Plugins → Add plugin** and enter:
 
 ```text
 dsh-remote-local-plugin
 ```
 
-The package bundles the remote agent asset and the terminal-controller fork. Restart DSH after the
-plugin page asks for it.
+On DSH 0.3 Desktop, choose **Install → Enable now** and open **Settings → Remote development**.
 
 If npmjs.com resolves an older `latest` tag for a newly published release, install the exact current
 version instead:
 
 ```text
-dsh-remote-local-plugin@0.8.23
+dsh-remote-local-plugin@0.8.24
 ```
-
-Keep this pinned version in sync with each release.
 
 ### From a source checkout
 
+To update a running DSH 0.3 Desktop, build the tarball from the repository root.
+
 ```sh
 cd ../..
-./scripts/install-local.sh          # desktop profile
-./scripts/install-local.sh --profile web
+pnpm install
+pnpm -r build
+node scripts/release-plugin.mjs
 ```
 
-The installer creates one tarball containing the terminal-controller fork; restart DSH after it
-finishes.
+Paste the printed `.tgz` path into **Plugins → Add plugin** and choose **Install → Enable now**.
+To reload the same version, toggle the plugin off and on. For CLI installation, open Desktop
+once to initialize its profile, then fully quit it before running `./scripts/install-local.sh`.
+Use `./scripts/install-local.sh --profile web` for a Web profile and restart that Web process.
 
 ## Use
 
@@ -88,8 +88,8 @@ finishes.
 
 - The remote browser UI is intentionally not exposed by default; the remote API-remotes carrier is
   disabled so approvals reach the native local UI.
-- Sessions over `mirrorMaxEvents` are not mirrored.
-- On plugin restart, old mirrors are archived and recreated.
+- Long sessions start at the first turn boundary within the last `mirrorMaxEvents` events.
+- On DSH 0.3, the plugin reopens the local mirror log and applies new events after a restart.
 
 ## Tools
 

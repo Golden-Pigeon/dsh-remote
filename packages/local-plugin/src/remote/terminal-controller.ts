@@ -1,10 +1,9 @@
 /**
  * Route gateway terminal calls by Session.
  *
- * The fork replaces the stock terminal-controller row, but its host half is the
- * stock implementation. Gateway clients call the stock Remote methods directly,
- * so a mirrored Session would otherwise get a local shell. Patch the service for
- * mirrored Sessions and keep the stock implementation for local Sessions.
+ * Keep the native DSH client and controller mounted. Route gateway calls for
+ * mirrored Sessions through the remote agent and delegate local Sessions to
+ * the original controller.
  *
  * @module dsh-remote-local/remote/terminal-controller
  */

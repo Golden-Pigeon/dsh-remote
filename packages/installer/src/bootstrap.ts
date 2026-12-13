@@ -10,7 +10,7 @@
  * @module @dsh-remote/installer/bootstrap
  */
 
-import type { InstallerOptions, StartMode } from './options.ts'
+import { remoteNodeTarget, type InstallerOptions, type StartMode } from './options.ts'
 
 /** Options needed by the renderer. */
 export interface BootstrapOptions {
@@ -69,7 +69,7 @@ export function renderSystemdUnit(options: BootstrapOptions): string {
     'Environment="DSH_HOME=$DSH_HOME"',
     // $PATH is expanded by the bootstrap shell after nodePathPrelude(), so the
     // systemd unit sees the discovered nvm/Volta/fnm Node bin directory too.
-    'Environment="PATH=$INSTALL_DIR/node/bin:$INSTALL_DIR/node_modules/.bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
+    'Environment="PATH=$INSTALL_DIR/node_modules/.bin:$PATH"',
     '${PROXY_ENV_LINES}',
     ...options.modelBaseUrl === undefined ? [] : ['Environment="DEEPSEEK_BASE_URL=$MODEL_BASE_URL"'],
     ...options.modelApiKey === undefined ? [] : ['Environment="DEEPSEEK_API_KEY=$MODEL_API_KEY"'],
@@ -205,6 +205,9 @@ export function nodeInstallFunction(): string {
 /** Render the complete bootstrap script. */
 export function renderBootstrapScript(options: BootstrapOptions): string {
   const startBlock = renderStartBlock(options)
+  const target = remoteNodeTarget(options.dshVersion)
+  const legacy = remoteNodeTarget('0.2.x')
+  const current = remoteNodeTarget('0.3.x')
   return `#!/usr/bin/env bash
 # dsh-remote installer bootstrap — generated, no secrets embedded.
 set -euo pipefail
@@ -299,8 +302,33 @@ fi
 ${nodePathPrelude()}
 
 ${nodeInstallFunction()}
+DSH_BIN="$INSTALL_DIR/node_modules/.bin/dsh"
+DSH_MANIFEST="$INSTALL_DIR/node_modules/@deepseek-ai/dsh/package.json"
+# Agent-only repairs retain DSH. Check the runtime we will actually run.
+NODE_DSH_VERSION="$DSH_VERSION"
+if [ "$DSH_UPGRADE" -eq 0 ] && [ -x "$DSH_BIN" ] && [ -r "$DSH_MANIFEST" ]; then
+  INSTALLED_DSH_VERSION="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$DSH_MANIFEST" | head -n 1)"
+  if [ -n "$INSTALLED_DSH_VERSION" ]; then NODE_DSH_VERSION="$INSTALLED_DSH_VERSION"; fi
+fi
+case "$NODE_DSH_VERSION" in
+  0.2.*|v0.2.*) NODE_RANGE='${legacy.range}' ;;
+  *) NODE_RANGE='${current.range}'
+     ${options.nodeVersion === target.version ? `NODE_VERSION='${current.version}'` : ''}
+     ;;
+esac
+node_supported() {
+  node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number);
+    const atLeast = (m, p) => minor > m || (minor === m && patch >= p);
+    const supported = /^v?0\\.2\\./.test(process.argv[1])
+      ? (${legacy.predicate}) : (${current.predicate});
+    process.exit(supported ? 0 : 1)' -- "$NODE_DSH_VERSION"
+}
+if [ -x "$INSTALL_DIR/node/bin/node" ] && [ -x "$INSTALL_DIR/node/bin/npm" ] \
+  && PATH="$INSTALL_DIR/node/bin:$PATH" node_supported >/dev/null 2>&1; then
+  export PATH="$INSTALL_DIR/node/bin:$PATH"
+fi
 if ! command -v node >/dev/null 2>&1 \
-  || ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' >/dev/null 2>&1 \
+  || ! node_supported >/dev/null 2>&1 \
   || ! command -v npm >/dev/null 2>&1; then
   if [ "$AUTO_INSTALL_NODE" -eq 1 ]; then
     install_node || exit 25
@@ -310,8 +338,8 @@ if ! command -v node >/dev/null 2>&1; then
   echo "dsh-remote: Node.js is required but not on PATH; rerun with automatic Node.js installation enabled" >&2
   exit 21
 fi
-if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)'; then
-  echo "dsh-remote: Node.js 22.19+ is required (found $(node --version))" >&2
+if ! node_supported; then
+  echo "dsh-remote: Node.js $NODE_RANGE is required (found $(node --version))" >&2
   exit 22
 fi
 if ! command -v npm >/dev/null 2>&1; then
@@ -340,7 +368,6 @@ if [ "$DSH_UPGRADE" -eq 1 ]; then
   rm -f "$STATE_FILE"
 fi
 
-DSH_BIN="$INSTALL_DIR/node_modules/.bin/dsh"
 if [ "$DSH_UPGRADE" -eq 1 ] || [ ! -x "$DSH_BIN" ]; then
   if [ "$DSH_UPGRADE" -eq 1 ]; then
     echo "dsh-remote: upgrading @deepseek-ai/dsh to $DSH_VERSION into $INSTALL_DIR"

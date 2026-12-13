@@ -12,7 +12,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { InstallerError, resolveScpBinary, type InstallerErrorCode } from '@dsh-remote/installer'
-import { provisionRemoteAgent } from '@dsh-remote/installer'
+import { provisionRemoteAgent, remoteNodeTarget } from '@dsh-remote/installer'
 import { isAgentLive } from '@dsh-remote/protocol'
 import { compareVersions, resolveLocalDshVersion } from '../version.ts'
 import type { ResolvedConfig } from '../config.ts'
@@ -76,6 +76,7 @@ export class RemoteProvisioner {
       readonly signal?: AbortSignal
     } = {},
   ): Promise<void> {
+    const dshVersion = resolveRemoteDshVersion(this.#config.remoteDshVersion, this.#localDshVersion, options.dshVersion)
     const tarball = findAgentTarball()
     const version = /dsh-remote-agent-(.+)\.tgz$/u.exec(tarball)?.[1]
     const agentPackageSpec = agentPackageSpecFor(version)
@@ -108,9 +109,9 @@ export class RemoteProvisioner {
         profile: 'web',
         installDir: this.#config.remoteInstallDir,
         dshHome: this.#config.remoteDshHome,
-        dshVersion: resolveRemoteDshVersion(this.#config.remoteDshVersion, this.#localDshVersion, options.dshVersion),
+        dshVersion,
         pnpmVersion: this.#config.remotePnpmVersion,
-        nodeVersion: this.#config.remoteNodeVersion,
+        nodeVersion: this.#config.remoteNodeVersion || remoteNodeTarget(dshVersion).version,
         autoInstallNode: this.#config.autoInstallNode,
         upgrade: options.upgrade === true,
         start: this.#config.remoteStart,
@@ -133,7 +134,7 @@ export class RemoteProvisioner {
         details: { host: target.canonical, installerCode: installerCodeOf(error) ?? null },
         retryable: true,
         cause: error,
-        ui: installerUi(error),
+        ui: installerUi(error, dshVersion),
       })
     }
 
@@ -281,13 +282,13 @@ const INSTALLER_CODES: ReadonlySet<string> = new Set<InstallerErrorCode>([
  * A missing or outdated Node.js is something the operator can fix and deserves
  * its own wording; everything else keeps the generic "check the log" text.
  */
-export function installerUi(error: unknown): UiText {
+export function installerUi(error: unknown, dshVersion = FALLBACK_REMOTE_DSH_VERSION): UiText {
   const code = installerCodeOf(error)
   switch (code) {
     case 'install/node-missing':
-      return { key: 'error.agentInstallNodeMissing' }
+      return { key: 'error.agentInstallNodeMissing', params: { required: remoteNodeTarget(dshVersion).range } }
     case 'install/node-outdated':
-      return { key: 'error.agentInstallNodeOutdated', params: { required: MINIMUM_NODE_VERSION } }
+      return { key: 'error.agentInstallNodeOutdated', params: { required: remoteNodeTarget(dshVersion).range } }
     case 'install/npm-missing':
       return { key: 'error.agentInstallNoNpm' }
     case 'install/node-install-failed':
@@ -298,9 +299,6 @@ export function installerUi(error: unknown): UiText {
       return { key: 'error.agentInstallFailed' }
   }
 }
-
-/** Minimum remote Node.js the bootstrap script accepts. */
-export const MINIMUM_NODE_VERSION = '22.19.0'
 
 /** Whether a discovered runtime is the version this install intended to start. */
 export function agentVersionMatches(actual: string, expected: string | undefined): boolean {

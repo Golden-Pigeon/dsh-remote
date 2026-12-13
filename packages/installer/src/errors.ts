@@ -48,7 +48,7 @@ export const BOOTSTRAP_EXIT_CODES: readonly BootstrapExitCode[] = [
   {
     code: 22,
     installerCode: 'install/node-outdated',
-    message: 'the remote Node.js is older than 22.19.0',
+    message: 'the remote Node.js version is unsupported by the requested DSH runtime',
   },
   {
     code: 23,

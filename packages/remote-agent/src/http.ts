@@ -4,7 +4,7 @@
  * Security posture: the route is a plain named `ctx.webServer` route, so it
  * is not protected by the browser `/api` authentication fence. It therefore
  * enforces its own loopback peer check, bearer token, protocol negotiation,
- * method allowlist, and no-store headers. It never accepts a request body.
+ * method allowlist, and no-store headers.
  *
  * @module dsh-remote-agent/http
  */
@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ApprovalOutcome } from '@dsh-remote/protocol'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   AGENT_API_PREFIX,
@@ -44,11 +45,15 @@ const CLIENT_PROTOCOL_HEADER = HEADER_PROTOCOL_VERSION
 
 /** Register the agent prefix route and return its disposer. */
 export function registerAgentRoutes(ctx: Context, service: RemoteAgentService): () => void {
-  return ctx.webServer.register({
+  const route: WebRoute & { auth: 'anonymous' } = {
     kind: 'prefix',
     path: AGENT_API_PREFIX,
+    // DSH 0.3 otherwise requires a browser Peer before dispatch. This prefix
+    // authenticates SSH clients itself (loopback, bearer, protocol) below.
+    auth: 'anonymous',
     handler: (req, res) => handleAgentRequest(ctx, service, req, res),
-  })
+  }
+  return ctx.webServer.register(route)
 }
 
 export async function handleAgentRequest(

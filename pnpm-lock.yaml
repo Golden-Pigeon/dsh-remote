@@ -182,10 +182,10 @@ importers:
         specifier: '>=3.18.0 <4.0.0'
         version: 3.18.5
       react:
-        specifier: '>=18.2.0 <19'
+        specifier: '>=18.2.0 <20'
         version: 18.3.1
       react-dom:
-        specifier: '>=18.2.0 <19'
+        specifier: '>=18.2.0 <20'
         version: 18.3.1(react@18.3.1)
     devDependencies:
       '@deepseek-ai/cordis':
@@ -233,9 +233,6 @@ importers:
       '@goldenpigeon/dsh-remote-agent':
         specifier: workspace:*
         version: link:../remote-agent
-      dsh-remote-terminal-controller:
-        specifier: workspace:*
-        version: link:../terminal-controller
 
   packages/protocol: {}
 

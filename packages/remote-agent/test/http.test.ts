@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
+import { createServer, type RequestListener, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { RemoteAgentClient, sessionArchivePath } from '@dsh-remote/protocol'
-import { handleAgentRequest } from '../src/http.ts'
+import { AGENT_API_PREFIX, RemoteAgentClient, sessionArchivePath } from '@dsh-remote/protocol'
+import { registerAgentRoutes } from '../src/http.ts'
 import type { RemoteAgentService } from '../src/service.ts'
 import { RemoteTerminalManager } from '../src/terminal.ts'
 
@@ -17,8 +17,9 @@ describe('agent HTTP file and terminal surface', () => {
   const manager = new RemoteTerminalManager()
   const token = 'http-test-token'
   const archiveCalls: Array<{ sessionId: string; stopActivity: boolean }> = []
+  let allowPeer = true
   const service = {
-    admitsPeer: () => true,
+    admitsPeer: () => allowPeer,
     token,
     terminals: manager,
     async archiveSession(sessionId: string, stopActivity: boolean) {
@@ -50,9 +51,18 @@ describe('agent HTTP file and terminal surface', () => {
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'dsh-agent-http-'))
     await writeFile(join(dir, 'a.txt'), 'one\ntwo\nthree\n')
-    server = createServer((req, res) => {
-      void handleAgentRequest({ logger: { warn() {} } } as never, service, req, res)
-    })
+    registerAgentRoutes({
+      logger: { warn() {} },
+      webServer: {
+        register(route: { kind: string; auth: string; path: string; handler: RequestListener }) {
+          assert.equal(route.kind, 'prefix')
+          assert.equal(route.path, AGENT_API_PREFIX)
+          assert.equal(route.auth, 'anonymous')
+          server = createServer(route.handler)
+          return () => {}
+        },
+      },
+    } as never, service)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   })
@@ -61,6 +71,20 @@ describe('agent HTTP file and terminal surface', () => {
     manager.dispose()
     await new Promise<void>(resolve => server.close(() => resolve()))
     await rm(dir, { recursive: true, force: true })
+  })
+
+  it('requires a loopback peer, agent token and protocol even without a browser session', async () => {
+    const request = async (authorization: string, protocol = '1') =>
+      (await fetch(`${baseUrl}${AGENT_API_PREFIX}/presets`, {
+        headers: { authorization, 'x-dsh-remote-protocol': protocol },
+      })).status
+    assert.equal(await request(''), 401)
+    assert.equal(await request('Bearer wrong'), 401)
+    const bearer = `Bearer ${token}`
+    assert.equal(await request(bearer, '999'), 409)
+    allowPeer = false
+    try { assert.equal(await request(bearer), 403) } finally { allowPeer = true }
+    assert.equal(await request(bearer), 200)
   })
 
   it('serves file, directory, and watch requests', async () => {

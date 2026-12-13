@@ -5,6 +5,46 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { harness } from './mirror_fixture.ts'
 
 describe('lazy remote Session creation', () => {
+  it('accepts a streamed echo before the HTTP response without swallowing another client’s prompt', async () => {
+    const sent = Promise.withResolvers<void>()
+    const echoed = Promise.withResolvers<void>()
+    const message = { id: 'local', role: 'user', content: [{ type: 'text', text: 'hello' }] }
+    const test = harness({
+      async beforePromptAck() { sent.resolve(); await echoed.promise },
+      async *stream() {
+        await sent.promise
+        for (const [seq, text] of ['elsewhere', 'hello'].entries()) {
+          yield { type: 'event', event: { seq, type: 'user/message', data: {
+            id: 'remote-' + seq, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }],
+          } } }
+        }
+        echoed.resolve()
+      },
+    })
+    try {
+      await test.service.start()
+      const state = await test.state() as { workspaces: Record<string, { anchor: string }> }
+      const sessions = test.ctx.get('sessions') as unknown as {
+        create(id: string, options: { meta: { cwd: string } }): { id: string }
+      }
+      const native = sessions.create('native-echo', { meta: { cwd: Object.values(state.workspaces)[0]!.anchor } })
+      const agent = { id: native.id, session: native, ctx: test.ctx }
+      const scope = createScope(test.ctx, agent)
+      agent.ctx = scope.ctx
+      try {
+        const decision = await agentEvents(test.ctx, agent as never).waterfall('agent/pre-step' as never, {
+          messages: [message], turn: 1, step: 1, signal: new AbortController().signal,
+        } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
+        assert.equal((decision as { kind: string }).kind, 'reject')
+        const id = test.service.takeOpenSessionId()
+        assert.ok(id)
+        assert.deepEqual(test.sessions.get(id)!.snapshotEvents().filter(e => e.type === 'user/message')
+          .map(e => (e.data as { id: string }).id), ['remote-0', 'local'])
+        assert.equal(test.prompts.length, 1)
+      } finally { await scope.dispose() }
+    } finally { await test.service.dispose(); await test.ctx.fiber.dispose() }
+  })
+
   it('keeps the native blank Session and creates the remote Session with its selected preset', async () => {
     const test = harness()
     try {
@@ -73,7 +113,7 @@ describe('lazy remote Session creation', () => {
     }
   })
 
-  it('retries a failed promotion against the same remote Session', async () => {
+  it('retries the same remote Session and drains queued follow-ups in order without duplicates', async () => {
     const test = harness()
     try {
       await test.service.start()
@@ -84,7 +124,17 @@ describe('lazy remote Session creation', () => {
         create(id: string, options: { meta: { cwd: string } }): { id: string; header: { cwd: string } }
       }
       const native = sessions.create('native-retry', { meta: { cwd: anchor } })
-      const agent = { id: native.id, session: native, ctx: test.ctx }
+      const nextTurn = ['retry me', 'follow up', 'another'].map((text, i) => ({
+        id: i ? `queued-${i}` : 'retry-message', role: 'user', content: [{ type: 'text', text }],
+      }))
+      const inbox = {
+        nextStep: [], nextTurn,
+        remove(id: string) {
+          assert.equal(id, nextTurn[0]?.id)
+          return nextTurn.shift()
+        },
+      }
+      const agent = { id: native.id, session: native, ctx: test.ctx, inbox }
       const agentScope = createScope(test.ctx, agent)
       agent.ctx = agentScope.ctx
       try {
@@ -96,6 +146,7 @@ describe('lazy remote Session creation', () => {
         } as never, async () => ({ kind: 'enter', messages: [message] }) as never))
         assert.equal(test.remoteCreates.length, 1)
         assert.equal(test.prompts.length, 0)
+        assert.equal(nextTurn.length, 3)
 
         test.setFailPrompt(false)
         const decision = await dispatch.waterfall('agent/pre-step' as never, {
@@ -103,7 +154,8 @@ describe('lazy remote Session creation', () => {
         } as never, async () => ({ kind: 'enter', messages: [message] }) as never)
         assert.equal((decision as { kind: string }).kind, 'reject')
         assert.equal(test.remoteCreates.length, 1)
-        assert.deepEqual(test.prompts.map(prompt => prompt.text), ['retry me'])
+        assert.deepEqual(test.prompts.map(prompt => prompt.text), ['retry me', 'follow up', 'another'])
+        assert.equal(nextTurn.length, 0)
         assert.ok(test.service.takeOpenSessionId())
       } finally {
         await agentScope.dispose()

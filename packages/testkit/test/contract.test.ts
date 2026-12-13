@@ -75,24 +75,26 @@ describe('remote agent wire contract', () => {
     const prompt = await client().promptSession(created.sessionId, { text: 'hello remote' })
     assert.deepEqual(prompt, undefined)
     const snapshot = await client().snapshotSession(created.sessionId)
-    assert.deepEqual(snapshot.events.map(event => event.type), ['user/message', 'assistant/message'])
-    const assistant = snapshot.events[1]?.data as { message?: { content?: Array<{ text?: string }> } }
+    assert.deepEqual(snapshot.events.map(event => event.type), [
+      'turn/start', 'user/message', 'step/start', 'assistant/message', 'step/end', 'turn/end',
+    ])
+    const assistant = snapshot.events[3]?.data as { message?: { content?: Array<{ text?: string }> } }
     assert.equal(assistant.message?.content?.[0]?.text, 'echo: hello remote')
     assert.deepEqual(await client().cancelSession(created.sessionId), undefined)
   })
 
   it('snapshots the newest page and reports truncation', async () => {
     const full = await client().snapshotSession('session-alpha')
-    assert.equal(full.cursor, 4)
-    assert.equal(full.events.length, 4)
+    assert.equal(full.cursor, 6)
+    assert.equal(full.events.length, 6)
     assert.equal(full.truncated, false)
     assert.equal(full.workspaceId, 'workspace-alpha')
 
     const tail = await client().snapshotSession('session-alpha', { limit: 2 })
     assert.equal(tail.events.length, 2)
-    assert.equal(tail.events[0]?.seq, 2)
+    assert.equal(tail.events[0]?.seq, 4)
     assert.equal(tail.truncated, true)
-    assert.equal(tail.cursor, 4)
+    assert.equal(tail.cursor, 6)
   })
 
   it('rejects unknown workspaces and sessions with stable codes', async () => {
@@ -111,11 +113,11 @@ describe('remote agent wire contract', () => {
   it('streams the missing suffix from a cursor', async () => {
     const frames: SessionStreamFrame[] = []
     const controller = new AbortController()
-    for await (const frame of client().followSession('session-alpha', 2, controller.signal)) {
+    for await (const frame of client().followSession('session-alpha', 4, controller.signal)) {
       frames.push(frame)
     }
     assert.equal(frames[0]?.type, 'ready')
-    assert.deepEqual(frames.filter(frame => frame.type === 'event').map(frame => frame.type === 'event' ? frame.event.seq : -1), [2, 3])
+    assert.deepEqual(frames.filter(frame => frame.type === 'event').map(frame => frame.type === 'event' ? frame.event.seq : -1), [4, 5])
   })
 
   it('delivers appended events to an open stream', async () => {
@@ -130,7 +132,7 @@ describe('remote agent wire contract', () => {
           token: TOKEN,
         }).followSession('session-alpha', 0, controller.signal)) {
           if (frame.type === 'event') seqs.push(frame.event.seq)
-          if (seqs.length === 5) {
+          if (seqs.length === 7) {
             controller.abort()
             break
           }
@@ -138,9 +140,9 @@ describe('remote agent wire contract', () => {
         return seqs
       })()
       await new Promise(resolve => setTimeout(resolve, 50))
-      live.appendEvent('session-alpha', { seq: 4, type: 'test/append', time: Date.now(), data: {} })
+      live.appendEvent('session-alpha', { seq: 6, type: 'test/append', time: Date.now(), data: {} })
       const seqs = await task
-      assert.deepEqual(seqs, [0, 1, 2, 3, 4])
+      assert.deepEqual(seqs, [0, 1, 2, 3, 4, 5, 6])
     } finally {
       await live.stop()
     }
